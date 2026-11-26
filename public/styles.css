@@ -1,0 +1,983 @@
+@font-face {
+  font-family: 'Fredoka';
+  src: url('fonts/fredoka-latin-600-normal.woff2') format('woff2');
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Fredoka';
+  src: url('fonts/fredoka-latin-700-normal.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Nunito';
+  src: url('fonts/nunito-latin-700-normal.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Nunito';
+  src: url('fonts/nunito-latin-800-normal.woff2') format('woff2');
+  font-weight: 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --navy: #1a2a6b;
+  --royal: #2a3fbf;
+  --save-navy: #2b3a9e;
+  --pitch: #3a9d3f;
+  --red-orange: #f4402c;
+  --trophy-yellow: #ffc83d;
+  --teal: #19b5a5;
+  --maroon: #6e1526;
+  --white: #ffffff;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  color: var(--white);
+  font-family: 'Nunito', 'Fredoka', ui-rounded, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+  user-select: none;
+}
+
+body {
+  background: #142254;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  border: none;
+  background: none;
+  padding: 0;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 95ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+button:active:not(:disabled) {
+  transform: scale(0.93);
+}
+
+/* =========================================================
+   1. LAUNCH BANNER (splash.html)
+   ========================================================= */
+.splash-body {
+  background: linear-gradient(180deg, #8ff0be 0%, #ffe066 100%);
+}
+
+.banner-shell {
+  position: relative;
+  width: 100%;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.banner-open-hit {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  z-index: 2;
+}
+
+.banner-open-hit:active:not(:disabled) {
+  transform: none;
+}
+
+#banner-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.banner-top-controls {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: flex;
+  gap: 8px;
+  z-index: 4;
+}
+
+.banner-icon-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: transparent;
+  display: grid;
+  place-items: center;
+}
+
+.banner-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.banner-tap-pill {
+  position: absolute;
+  bottom: 12px;
+  left: 18px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: #ffffff;
+  color: var(--navy);
+  border: 2.5px solid var(--navy);
+  font-family: 'Fredoka', 'Nunito', sans-serif;
+  font-size: 0.78rem;
+  font-weight: 700;
+  pointer-events: none;
+}
+
+.banner-minimized {
+  width: 100%;
+  height: 100dvh;
+  display: grid;
+  place-items: center;
+  background: var(--royal);
+}
+
+.pill-btn-light {
+  padding: 12px 22px;
+  border-radius: 999px;
+  background: #ffffff;
+  color: var(--navy);
+  border: 3px solid var(--navy);
+  font-family: 'Fredoka', 'Nunito', sans-serif;
+  font-weight: 700;
+  font-size: 1rem;
+}
+
+/* =========================================================
+   PORTRAIT GAME CONTAINER (game.html)
+   ========================================================= */
+.app-shell {
+  width: 100%;
+  height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #121e4b;
+}
+
+.stage-frame {
+  position: relative;
+  width: 100%;
+  max-width: 440px;
+  height: 100dvh;
+  max-height: 820px;
+  background: var(--royal);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+@media (min-width: 500px) and (min-height: 680px) {
+  .stage-frame {
+    border-radius: 22px;
+    border: 3px solid var(--navy);
+    box-shadow: 0 22px 54px rgba(10, 18, 48, 0.55);
+  }
+}
+
+.screen {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+/* =========================================================
+   2 & 11. GAME MENU (Modal Sheet: Results | Play | Standings)
+   ========================================================= */
+.menu-header-wrap {
+  position: relative;
+  height: 128px;
+  flex-shrink: 0;
+  background: #23337e;
+  overflow: hidden;
+}
+
+#menu-header-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.circle-x-btn {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--navy);
+  color: var(--white);
+  display: grid;
+  place-items: center;
+  z-index: 4;
+}
+
+.menu-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  background: #1e338c;
+  border-bottom: 1.5px solid rgba(255, 255, 255, 0.14);
+  flex-shrink: 0;
+}
+
+.menu-tab-btn {
+  position: relative;
+  padding: 13px 8px;
+  font-family: 'Fredoka', 'Nunito', sans-serif;
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.72);
+  text-align: center;
+}
+
+.menu-tab-btn.is-active {
+  color: var(--white);
+}
+
+.menu-tab-btn.is-active::after {
+  content: '';
+  position: absolute;
+  left: 4%;
+  right: 4%;
+  bottom: 0;
+  height: 3.5px;
+  border-radius: 3px 3px 0 0;
+  background: #8be4ff;
+}
+
+.menu-body {
+  flex: 1;
+  overflow-y: auto;
+  background: #1e338c;
+  padding: 14px 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.info-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: rgba(26, 42, 107, 0.42);
+  border: 2px solid rgba(255, 255, 255, 0.18);
+  font-size: 0.82rem;
+  line-height: 1.35;
+}
+
+.info-trophy {
+  flex-shrink: 0;
+}
+
+.info-dismiss-btn {
+  margin-left: auto;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  color: var(--white);
+  font-size: 1rem;
+  font-weight: 800;
+}
+
+.section-header-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.section-title {
+  margin: 0;
+  font-family: 'Fredoka', 'Nunito', sans-serif;
+  font-size: 1.06rem;
+  font-weight: 700;
+}
+
+.updated-label {
+  font-size: 0.75rem;
+  color: rgba(255, 255, 255, 0.76);
+}
+
+/* Match Cards (Diagonal split bar + white rounded square crests + maroon Play pill) */
+.match-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.match-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.match-bar {
+  position: relative;
+  width: 100%;
+  height: 62px;
+  border-radius: 16px;
+  border: 3px solid var(--navy);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px;
+  background: var(--navy);
+}
+
+.match-half-left,
+.match-half-right {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.match-half-left {
+  clip-path: polygon(0 0, 54% 0, 44% 100%, 0 100%);
+}
+
+.match-half-right {
+  clip-path: polygon(54% 0, 100% 0, 100% 100%, 44% 100%);
+}
+
+.match-diagonal-seam {
+  position: absolute;
+  inset: 0;
+  background: var(--navy);
+  clip-path: polygon(53.4% 0, 54.8% 0, 44.8% 100%, 43.4% 100%);
+  pointer-events: none;
+}
+
+.crest-square {
+  position: relative;
+  z-index: 2;
+  width: 46px;
+  height: 46px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 2.5px solid var(--navy);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.crest-square.is-sm {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+}
+
+.play-pill-btn {
+  position: relative;
+  z-index: 3;
+  min-width: 92px;
+  min-height: 42px;
+  padding: 8px 24px;
+  border-radius: 999px;
+  background: var(--maroon);
+  color: #ffffff;
+  border: 2.5px solid var(--navy);
+  font-family: 'Fredoka', 'Nunito', sans-serif;
+  font-size: 0.96rem;
+  font-weight: 700;
+}
+
+.match-meta-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  padding: 0 4px;
+  gap: 10px;
+}
+
+.match-side-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.match-side-meta.is-right {
+  text-align: right;
+  align-items: flex-end;
+}
+
+.match-team-name {
+  font-size: 0.88rem;
+  font-weight: 800;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 165px;
+}
+
+.match-team-goals {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.84);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Standings Table */
+.standings-cols {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 6px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.76);
+}
+
+.standings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.standings-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px;
+  border-radius: 14px;
+  background: rgba(26, 42, 107, 0.25);
+}
+
+.rank-num {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-family: 'Fredoka', 'Nunito', sans-serif;
+  font-size: 0.95rem;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.standings-row.is-you .rank-num {
+  background: #93c5fd;
+  color: var(--navy);
+}
+
+.standings-team-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 800;
+  font-size: 0.92rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.standings-goals {
+  font-weight: 800;
+  font-size: 0.92rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Results Tab */
+.results-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.results-stat-card {
+  background: rgba(26, 42, 107, 0.42);
+  border: 2px solid rgba(255, 255, 255, 0.2);
+  border-radius: 14px;
+  padding: 10px 12px;
+  text-align: center;
+}
+
+.results-stat-val {
+  display: block;
+  font-family: 'Fredoka', 'Nunito', sans-serif;
+  font-size: 1.45rem;
+  font-weight: 700;
+}
+
+.results-stat-lbl {
+  display: block;
+  font-size: 0.74rem;
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.player-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.player-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 10px;
+  border-radius: 12px;
+  background: rgba(26, 42, 107, 0.34);
+  font-size: 0.85rem;
+}
+
+.player-row.is-self {
+  background: rgba(255, 200, 61, 0.22);
+  border: 2px solid var(--trophy-yellow);
+}
+
+.player-rank {
+  width: 26px;
+  font-weight: 800;
+  text-align: center;
+}
+
+.player-team-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 2px solid var(--navy);
+  flex-shrink: 0;
+}
+
+.player-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 700;
+}
+
+.player-score {
+  font-family: 'Fredoka', 'Nunito', sans-serif;
+  font-weight: 700;
+  color: var(--trophy-yellow);
+}
+
+.empty-state {
+  text-align: center;
+  font-size: 0.85rem;
+  color: rgba(255, 255, 255, 0.78);
+  margin: 10px 0;
+}
+
+/* =========================================================
+   3. JOIN YOUR TEAM SCREEN
+   ========================================================= */
+.join-screen {
+  position: relative;
+  background: #1c5a24;
+}
+
+#join-bg-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.join-progress-track {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 6px;
+  background: rgba(255, 255, 255, 0.2);
+  z-index: 5;
+}
+
+.join-progress-fill {
+  width: 0%;
+  height: 100%;
+  background: var(--trophy-yellow);
+  transition: width 550ms ease-out;
+}
+
+.join-content {
+  position: relative;
+  z-index: 3;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+  padding: 24px 16px;
+}
+
+.join-title {
+  margin: 0;
+  font-family: 'Fredoka', 'Nunito', sans-serif;
+  font-size: 1.65rem;
+  font-weight: 700;
+  text-align: center;
+  text-shadow: 0 3px 0 var(--navy);
+}
+
+.join-tiles-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 100%;
+  max-width: 320px;
+  gap: 16px;
+  justify-items: center;
+  align-items: stretch;
+}
+
+.join-tile {
+  width: 100%;
+  max-width: 152px;
+  min-height: 150px;
+  border-radius: 24px;
+  background: #ffffff;
+  border: 3.5px solid var(--navy);
+  box-shadow: 0 10px 24px rgba(10, 26, 18, 0.42);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 10px;
+}
+
+.join-tile svg {
+  width: 82px;
+  height: 82px;
+  flex-shrink: 0;
+}
+
+.join-tile.is-picked {
+  border-color: var(--trophy-yellow);
+  box-shadow: 0 0 0 4px rgba(255, 200, 61, 0.55);
+}
+
+.join-tile-name {
+  flex-shrink: 0;
+  color: var(--navy);
+  font-family: 'Fredoka', 'Nunito', sans-serif;
+  font-size: 0.92rem;
+  font-weight: 700;
+  line-height: 1.25;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.join-back-btn {
+  margin-top: 4px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(26, 42, 107, 0.72);
+  border: 2px solid #ffffff;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+/* =========================================================
+   4-10. PLAY SCREEN & GAME OVER OVERLAY
+   ========================================================= */
+.play-screen {
+  position: relative;
+  background: var(--navy);
+}
+
+#pitch-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+}
+
+.play-top-controls {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: flex;
+  gap: 8px;
+  z-index: 6;
+}
+
+.play-icon-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.86);
+  border: 2.5px solid var(--navy);
+  display: grid;
+  place-items: center;
+}
+
+.new-best-pill {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--trophy-yellow);
+  color: var(--navy);
+  border: 2.5px solid var(--navy);
+  font-family: 'Fredoka', 'Nunito', sans-serif;
+  font-size: 0.76rem;
+  font-weight: 700;
+  z-index: 6;
+  pointer-events: none;
+}
+
+/* Bottom HUD pinned to bottom of pitch */
+.pitch-bottom-hud {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 10px 14px 12px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.hud-team-side {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.plus-badge {
+  position: absolute;
+  top: -14px;
+  left: -4px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 5px;
+  border-radius: 50%;
+  background: var(--royal);
+  color: #ffffff;
+  border: 2.5px solid #ffffff;
+  display: grid;
+  place-items: center;
+  font-family: 'Fredoka', 'Nunito', sans-serif;
+  font-size: 0.78rem;
+  font-weight: 700;
+  z-index: 3;
+}
+
+.hud-goal-num {
+  font-family: 'Fredoka', 'Nunito', sans-serif;
+  font-size: 1.45rem;
+  font-weight: 700;
+  line-height: 1;
+  text-shadow: 0 2px 0 var(--navy);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Game Over Overlay (positioned neatly below left numeral & keeper) */
+.gameover-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 92px;
+  padding: 0 22px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  z-index: 6;
+}
+
+.go-stats-cols {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 100%;
+  max-width: 290px;
+  gap: 12px;
+  text-align: center;
+}
+
+.go-stat-label {
+  display: block;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.go-stat-value {
+  display: block;
+  margin-top: 2px;
+  font-family: 'Fredoka', 'Nunito', sans-serif;
+  font-size: 1.65rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.go-btn-pair {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.go-play-again-btn {
+  padding: 12px 30px;
+  border-radius: 999px 6px 6px 999px;
+  background: #ffffff;
+  color: var(--royal);
+  font-family: 'Fredoka', 'Nunito', sans-serif;
+  font-size: 1.05rem;
+  font-weight: 700;
+  box-shadow: 0 6px 0 rgba(26, 42, 107, 0.45);
+}
+
+.go-share-btn {
+  width: 48px;
+  border-radius: 6px 14px 14px 6px;
+  background: #ffffff;
+  color: var(--royal);
+  display: grid;
+  place-items: center;
+  box-shadow: 0 6px 0 rgba(26, 42, 107, 0.45);
+}
+
+.go-view-standings-link {
+  font-family: 'Fredoka', 'Nunito', sans-serif;
+  font-size: 0.94rem;
+  font-weight: 700;
+  color: #ffffff;
+  padding: 4px 10px;
+}
+
+.go-status-msg {
+  margin: 0;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--trophy-yellow);
+  text-align: center;
+  min-height: 1em;
+}
+
+/* Compact inline post layout (fits comfortably inside desktop 512px post box) */
+@media (max-height: 580px) {
+  .menu-header-wrap {
+    height: 104px;
+  }
+
+  .menu-tab-btn {
+    padding: 10px 8px;
+  }
+
+  .menu-body {
+    padding: 10px 14px 14px;
+    gap: 10px;
+  }
+
+  .match-list {
+    gap: 12px;
+  }
+
+  .match-bar {
+    height: 54px;
+  }
+
+  .crest-square {
+    width: 42px;
+    height: 42px;
+  }
+
+  .join-content {
+    gap: 16px;
+    padding: 16px;
+  }
+
+  .join-title {
+    font-size: 1.45rem;
+  }
+
+  .join-tile {
+    width: 142px;
+    min-height: 142px;
+    padding: 10px 8px;
+    gap: 6px;
+    border-radius: 20px;
+  }
+
+  .join-tile svg {
+    width: 72px;
+    height: 72px;
+  }
+
+  .join-tile-name {
+    font-size: 0.88rem;
+  }
+
+  .gameover-overlay {
+    bottom: 62px;
+    gap: 8px;
+  }
+
+  .go-stat-value {
+    font-size: 1.42rem;
+  }
+
+  .go-play-again-btn {
+    padding: 10px 26px;
+    font-size: 0.98rem;
+  }
+
+  .go-share-btn {
+    width: 44px;
+  }
+
+  .pitch-bottom-hud {
+    padding: 8px 12px 10px;
+  }
+}
+
+.screen.hidden,
+.banner-shell.hidden,
+.banner-minimized.hidden,
+.info-banner.hidden,
+.new-best-pill.hidden,
+.plus-badge.hidden,
+.gameover-overlay.hidden,
+.hidden {
+  display: none;
+}

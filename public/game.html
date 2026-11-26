@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"
+    >
+    <title>Pawnalty</title>
+    <link rel="stylesheet" href="styles.css">
+    <link rel="modulepreload" href="game.js">
+  </head>
+  <body>
+    <main class="app-shell">
+      <div class="stage-frame">
+        <!-- 2 & 11. GAME MENU (Modal Sheet: Results | Play | Standings) -->
+        <section id="screen-menu" class="screen">
+          <header class="menu-header-wrap">
+            <canvas id="menu-header-canvas"></canvas>
+            <button
+              id="menu-close-btn"
+              type="button"
+              class="circle-x-btn"
+              aria-label="Close menu"
+            ></button>
+          </header>
+
+          <nav class="menu-tabs" aria-label="Game menu tabs">
+            <button id="tab-results" type="button" class="menu-tab-btn">
+              Results
+            </button>
+            <button id="tab-play" type="button" class="menu-tab-btn is-active">
+              Play
+            </button>
+            <button id="tab-standings" type="button" class="menu-tab-btn">
+              Standings
+            </button>
+          </nav>
+
+          <div class="menu-body">
+            <!-- PLAY TAB -->
+            <div id="panel-play" class="menu-tab-panel">
+              <div id="play-info-row" class="info-banner">
+                <svg
+                  class="info-trophy"
+                  width="22"
+                  height="22"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                >
+                  <title>Trophy</title>
+                  <path
+                    d="M7 4h10v6a5 5 0 0 1-10 0V4Z"
+                    fill="#ffc83d"
+                    stroke="#1a2a6b"
+                    stroke-width="2"
+                  />
+                  <path
+                    d="M7 6H4a2 2 0 0 0 2 4h1M17 6h3a2 2 0 0 1-2 4h-1"
+                    stroke="#ffc83d"
+                    stroke-width="2"
+                  />
+                  <rect x="10" y="15" width="4" height="4" fill="#ffc83d" />
+                  <rect
+                    x="7"
+                    y="19"
+                    width="10"
+                    height="2.5"
+                    rx="1"
+                    fill="#ffc83d"
+                  />
+                </svg>
+                <span
+                  >Pick a subreddit and rack up goals before the day ends. Watch
+                  out, the keeper is quick!</span
+                >
+                <button
+                  id="dismiss-play-info"
+                  type="button"
+                  class="info-dismiss-btn"
+                  aria-label="Dismiss info"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div
+                class="section-header-row"
+                style="margin-top: 12px; margin-bottom: 10px;"
+              >
+                <h2 class="section-title">Play a match</h2>
+                <span id="play-updated" class="updated-label"
+                  >Updated --:--</span
+                >
+              </div>
+
+              <div id="match-cards-list" class="match-list"></div>
+            </div>
+
+            <!-- STANDINGS TAB -->
+            <div id="panel-standings" class="menu-tab-panel hidden">
+              <div id="standings-info-row" class="info-banner">
+                <svg
+                  class="info-trophy"
+                  width="22"
+                  height="22"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                >
+                  <title>Trophy</title>
+                  <path
+                    d="M7 4h10v6a5 5 0 0 1-10 0V4Z"
+                    fill="#ffc83d"
+                    stroke="#1a2a6b"
+                    stroke-width="2"
+                  />
+                  <rect x="10" y="15" width="4" height="4" fill="#ffc83d" />
+                  <rect
+                    x="7"
+                    y="19"
+                    width="10"
+                    height="2.5"
+                    rx="1"
+                    fill="#ffc83d"
+                  />
+                </svg>
+                <span
+                  >See which subreddits are leading and how many goals fans have
+                  scored.</span
+                >
+              </div>
+
+              <div
+                class="section-header-row"
+                style="margin-top: 12px; margin-bottom: 10px;"
+              >
+                <h2 class="section-title">Standings</h2>
+                <span id="standings-updated" class="updated-label"
+                  >Updated --:--</span
+                >
+              </div>
+
+              <div class="standings-cols" style="margin-bottom: 6px;">
+                <span>Subreddit</span>
+                <span>Goals</span>
+              </div>
+              <div id="standings-rows" class="standings-list"></div>
+            </div>
+
+            <!-- RESULTS TAB -->
+            <div id="panel-results" class="menu-tab-panel hidden">
+              <div class="results-summary" style="margin-bottom: 14px;">
+                <div class="results-stat-card">
+                  <span id="menu-res-total" class="results-stat-val">0</span>
+                  <span class="results-stat-lbl">Total goals</span>
+                </div>
+                <div class="results-stat-card">
+                  <span id="menu-res-best" class="results-stat-val">0</span>
+                  <span class="results-stat-lbl">Best game</span>
+                </div>
+              </div>
+
+              <div class="section-header-row" style="margin-bottom: 8px;">
+                <h2 class="section-title">Top 10 players</h2>
+                <span id="results-updated" class="updated-label"
+                  >Updated --:--</span
+                >
+              </div>
+
+              <div id="results-player-list" class="player-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. JOIN YOUR TEAM SCREEN -->
+        <section id="screen-join" class="screen join-screen hidden">
+          <div class="join-progress-track">
+            <div id="join-progress-fill" class="join-progress-fill"></div>
+          </div>
+          <canvas id="join-bg-canvas"></canvas>
+
+          <div class="join-content">
+            <h1 id="join-title" class="join-title">Join your subreddit</h1>
+            <div id="join-tiles-row" class="join-tiles-row"></div>
+            <button id="join-back-btn" type="button" class="join-back-btn">
+              ‹ Back
+            </button>
+          </div>
+        </section>
+
+        <!-- 4-10. PLAY SCREEN & GAME OVER OVERLAY -->
+        <section id="screen-play" class="screen play-screen hidden">
+          <div class="play-top-controls">
+            <button
+              id="play-mute-btn"
+              type="button"
+              class="play-icon-btn"
+              aria-label="Toggle sound"
+            ></button>
+            <button
+              id="play-exit-btn"
+              type="button"
+              class="play-icon-btn"
+              aria-label="Return to menu"
+            ></button>
+          </div>
+
+          <div id="new-best-pill" class="new-best-pill hidden">NEW BEST!</div>
+
+          <canvas id="pitch-canvas" aria-label="Pawnalty pitch"></canvas>
+
+          <div id="gameover-overlay" class="gameover-overlay hidden">
+            <div class="go-stats-cols">
+              <div>
+                <span class="go-stat-label">Total goals</span>
+                <span id="go-total-goals" class="go-stat-value">0</span>
+              </div>
+              <div>
+                <span class="go-stat-label">Best game</span>
+                <span id="go-best-game" class="go-stat-value">0</span>
+              </div>
+            </div>
+
+            <div class="go-btn-pair">
+              <button
+                id="go-play-again-btn"
+                type="button"
+                class="go-play-again-btn"
+              >
+                Play again
+              </button>
+              <button
+                id="go-share-btn"
+                type="button"
+                class="go-share-btn"
+                aria-label="Share score as Reddit comment"
+                title="Share score"
+              ></button>
+            </div>
+
+            <button
+              id="go-view-standings-btn"
+              type="button"
+              class="go-view-standings-link"
+            >
+              View standings ›
+            </button>
+
+            <p id="go-status-msg" class="go-status-msg"></p>
+          </div>
+
+          <footer class="pitch-bottom-hud">
+            <div class="hud-team-side">
+              <span id="hud-plus-badge" class="plus-badge hidden">+0</span>
+              <div id="hud-left-crest" class="crest-square is-sm"></div>
+              <span id="hud-left-total" class="hud-goal-num">0</span>
+            </div>
+
+            <div class="hud-team-side">
+              <span id="hud-right-total" class="hud-goal-num">0</span>
+              <div id="hud-right-crest" class="crest-square is-sm"></div>
+            </div>
+          </footer>
+        </section>
+      </div>
+    </main>
+    <script src="game.js" type="module"></script>
+  </body>
+</html>
