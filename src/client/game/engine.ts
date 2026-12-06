@@ -194,6 +194,13 @@ export class PenaltyGameEngine {
   private pauseStartedMs = 0
   private totalPausedMs = 0
 
+  private hasLayoutCache = false
+  private cachedRectLeft = 0
+  private cachedRectTop = 0
+  private cachedPointerLayout = getStageLayout(0, 0)
+  private cachedCanvasLayout = getStageLayout(0, 0)
+  private cachedCameraView: CameraView = DEFAULT_CAMERA_VIEW
+
   private yourTeam!: TeamStanding
   private rivalTeam!: TeamStanding
   private previousBest = 0
@@ -313,16 +320,12 @@ export class PenaltyGameEngine {
   }
 
   private getCameraView(): CameraView {
-    const rect = this.canvas.getBoundingClientRect()
-    if (rect.width > 0 && rect.height > 0) {
-      return getCameraView(getStageLayout(rect.width, rect.height).stageH)
+    if (!this.hasLayoutCache) {
+      this.resize()
     }
-    if (this.canvas.width > 0 && this.canvas.height > 0) {
-      return getCameraView(
-        getStageLayout(this.canvas.width, this.canvas.height).stageH,
-      )
-    }
-    return DEFAULT_CAMERA_VIEW
+    return this.canvas.width > 0 && this.canvas.height > 0
+      ? this.cachedCameraView
+      : DEFAULT_CAMERA_VIEW
   }
 
   private ensureNetGrid(view: CameraView): void {
@@ -382,6 +385,8 @@ export class PenaltyGameEngine {
   resize(): void {
     const rect = this.canvas.getBoundingClientRect()
     if (rect.width <= 0 || rect.height <= 0) return
+    this.cachedRectLeft = rect.left
+    this.cachedRectTop = rect.top
     const dpr = Math.min(window.devicePixelRatio || 1, 2.5)
     const targetW = Math.round(rect.width * dpr)
     const targetH = Math.round(rect.height * dpr)
@@ -389,6 +394,13 @@ export class PenaltyGameEngine {
       this.canvas.width = targetW
       this.canvas.height = targetH
     }
+    this.cachedPointerLayout = getStageLayout(rect.width, rect.height)
+    this.cachedCanvasLayout = getStageLayout(
+      this.canvas.width,
+      this.canvas.height,
+    )
+    this.cachedCameraView = getCameraView(this.cachedCanvasLayout.stageH)
+    this.hasLayoutCache = true
   }
 
   private startLoop(): void {
@@ -435,6 +447,15 @@ export class PenaltyGameEngine {
     this.canvas.addEventListener('pointerdown', ev => {
       if (this.phase !== 'ready' || this.activePointerId !== null) return
       if (!Number.isFinite(ev.clientX) || !Number.isFinite(ev.clientY)) return
+      if (!this.hasLayoutCache) {
+        this.resize()
+      } else {
+        const rect = this.canvas.getBoundingClientRect()
+        if (rect.width > 0 && rect.height > 0) {
+          this.cachedRectLeft = rect.left
+          this.cachedRectTop = rect.top
+        }
+      }
       const pt = this.toStageCoords(ev.clientX, ev.clientY)
       if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return
       const view = this.getCameraView()
@@ -504,11 +525,13 @@ export class PenaltyGameEngine {
     clientX: number,
     clientY: number,
   ): {x: number; y: number} {
-    const rect = this.canvas.getBoundingClientRect()
-    const layout = getStageLayout(rect.width, rect.height)
+    if (!this.hasLayoutCache) {
+      this.resize()
+    }
+    const layout = this.cachedPointerLayout
     if (layout.scale <= 0) return {x: STAGE_W / 2, y: layout.stageH / 2}
-    const offsetX = rect.left + layout.offsetX
-    const offsetY = rect.top + layout.offsetY
+    const offsetX = this.cachedRectLeft + layout.offsetX
+    const offsetY = this.cachedRectTop + layout.offsetY
     return {
       x: (clientX - offsetX) / layout.scale,
       y: (clientY - offsetY) / layout.scale,
@@ -1257,14 +1280,20 @@ export class PenaltyGameEngine {
   }
 
   private render(elapsedSec: number): void {
-    this.resize()
+    if (
+      !this.hasLayoutCache ||
+      this.canvas.width <= 0 ||
+      this.canvas.height <= 0
+    ) {
+      this.resize()
+    }
     const {ctx} = this
     const cw = this.canvas.width
     const ch = this.canvas.height
     if (cw <= 0 || ch <= 0) return
 
-    const layout = getStageLayout(cw, ch)
-    const view = getCameraView(layout.stageH)
+    const layout = this.cachedCanvasLayout
+    const view = this.cachedCameraView
     this.ensureNetGrid(view)
 
     ctx.save()

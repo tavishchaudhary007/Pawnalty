@@ -259,6 +259,7 @@ let currentScreen: AppScreen = 'menu'
 let menuRafId: number | null = null
 let pickerRafId: number | null = null
 let stadiumBgRafId: number | null = null
+let resizeDebounceId: number | null = null
 let hiddenStartedMs = 0
 let totalHiddenMs = 0
 
@@ -288,20 +289,23 @@ async function init(): Promise<void> {
     },
   })
 
-  window.addEventListener('resize', () => {
-    engine?.resize()
-    resizeMenuHeaderCanvas()
-    resizePickerCanvas()
-    scheduleStadiumBackdropRender()
-  })
-
-  if (typeof ResizeObserver === 'function') {
-    const ro = new ResizeObserver(() => {
+  const scheduleDebouncedResizes = () => {
+    if (resizeDebounceId !== null) {
+      window.clearTimeout(resizeDebounceId)
+    }
+    resizeDebounceId = window.setTimeout(() => {
+      resizeDebounceId = null
       engine?.resize()
       resizeMenuHeaderCanvas()
       resizePickerCanvas()
       scheduleStadiumBackdropRender()
-    })
+    }, 80)
+  }
+
+  window.addEventListener('resize', scheduleDebouncedResizes)
+
+  if (typeof ResizeObserver === 'function') {
+    const ro = new ResizeObserver(scheduleDebouncedResizes)
     ro.observe(pitchCanvas)
     ro.observe(menuHeaderCanvas)
     ro.observe(pickerBgCanvas)
@@ -1223,8 +1227,15 @@ function resizeMenuHeaderCanvas(): void {
   const rect = menuHeaderCanvas.getBoundingClientRect()
   if (rect.width <= 0 || rect.height <= 0) return
   const dpr = Math.min(window.devicePixelRatio || 1, 2)
-  menuHeaderCanvas.width = Math.round(rect.width * dpr)
-  menuHeaderCanvas.height = Math.round(rect.height * dpr)
+  const targetW = Math.round(rect.width * dpr)
+  const targetH = Math.round(rect.height * dpr)
+  if (
+    menuHeaderCanvas.width !== targetW ||
+    menuHeaderCanvas.height !== targetH
+  ) {
+    menuHeaderCanvas.width = targetW
+    menuHeaderCanvas.height = targetH
+  }
 }
 
 function startMenuHeaderLoop(): void {
@@ -1334,8 +1345,12 @@ function resizePickerCanvas(): void {
   const rect = pickerBgCanvas.getBoundingClientRect()
   if (rect.width <= 0 || rect.height <= 0) return
   const dpr = Math.min(window.devicePixelRatio || 1, 2)
-  pickerBgCanvas.width = Math.round(rect.width * dpr)
-  pickerBgCanvas.height = Math.round(rect.height * dpr)
+  const targetW = Math.round(rect.width * dpr)
+  const targetH = Math.round(rect.height * dpr)
+  if (pickerBgCanvas.width !== targetW || pickerBgCanvas.height !== targetH) {
+    pickerBgCanvas.width = targetW
+    pickerBgCanvas.height = targetH
+  }
 }
 
 function startPickerLoop(): void {

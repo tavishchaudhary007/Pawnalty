@@ -87,6 +87,7 @@ const AMBIENT_SPARKLES = [
 
 const startTime = performance.now()
 let rafId: number | null = null
+let resizeDebounceId: number | null = null
 let hiddenStartedMs = 0
 let totalHiddenMs = 0
 
@@ -212,7 +213,15 @@ function init(): void {
     openMenu(ev)
   })
 
-  window.addEventListener('resize', resizeCanvas)
+  window.addEventListener('resize', () => {
+    if (resizeDebounceId !== null) {
+      window.clearTimeout(resizeDebounceId)
+    }
+    resizeDebounceId = window.setTimeout(() => {
+      resizeDebounceId = null
+      resizeCanvas()
+    }, 80)
+  })
   resizeCanvas()
   startRenderLoop()
 }
@@ -221,8 +230,12 @@ function resizeCanvas(): void {
   const rect = bannerShell.getBoundingClientRect()
   if (rect.width <= 0 || rect.height <= 0) return
   const dpr = Math.min(window.devicePixelRatio || 1, 2)
-  canvas.width = Math.round(rect.width * dpr)
-  canvas.height = Math.round(rect.height * dpr)
+  const targetW = Math.round(rect.width * dpr)
+  const targetH = Math.round(rect.height * dpr)
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW
+    canvas.height = targetH
+  }
 }
 
 function startRenderLoop(): void {
