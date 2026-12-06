@@ -331,25 +331,23 @@ async function routePickTeam(reqMsg: IncomingMessage): Promise<PickTeamRsp> {
     )
   }
 
-  // Optional best-effort flair sync; ignore permission or subreddit config errors silently.
-  if (context.subredditName) {
-    try {
-      await reddit.setUserFlair({
-        subredditName: context.subredditName,
-        username,
-        text: saved.pickedTeam.name,
-      })
-    } catch {
-      // Ignore flair failures silently; the game must still work.
-    }
-  }
+  // Optional best-effort flair sync; run concurrently with leaderboard read and ignore errors silently.
+  const flairPromise = context.subredditName
+    ? reddit
+        .setUserFlair({
+          subredditName: context.subredditName,
+          username,
+          text: saved.pickedTeam.name,
+        })
+        .catch(() => {
+          // Ignore flair failures silently; the game must still work.
+        })
+    : Promise.resolve()
 
-  const leaderboard = await dbGetLeaderboard(
-    t3,
-    userId,
-    username,
-    context.postData,
-  )
+  const [leaderboard] = await Promise.all([
+    dbGetLeaderboard(t3, userId, username, context.postData),
+    flairPromise,
+  ])
   return {
     pickedTeam: saved.pickedTeam,
     nextChangeAtMs: saved.nextChangeAtMs,

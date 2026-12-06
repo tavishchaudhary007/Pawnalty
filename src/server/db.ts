@@ -174,15 +174,19 @@ export async function dbSetCachedSubredditLookup(
   result: TeamLookupRsp,
 ): Promise<void> {
   const key = subredditCacheKey(slug)
-  await redis.set(key, JSON.stringify(result))
-  await redis.expire(key, SUBREDDIT_CACHE_TTL_SEC)
+  const tasks: Promise<unknown>[] = [
+    redis
+      .set(key, JSON.stringify(result))
+      .then(() => redis.expire(key, SUBREDDIT_CACHE_TTL_SEC)),
+  ]
   if (result.valid) {
     const meta: StoredTeamMeta = {
       name: result.team.name,
       iconUrl: result.team.iconUrl,
     }
-    await redis.hSet(TEAM_META_KEY, {[slug]: JSON.stringify(meta)})
+    tasks.push(redis.hSet(TEAM_META_KEY, {[slug]: JSON.stringify(meta)}))
   }
+  await Promise.all(tasks)
 }
 
 /** Reads a user's saved subreddit team keyed by Reddit user ID. */
@@ -240,10 +244,6 @@ export async function dbSetUserPickedTeam(
     if (nowMs < nextChangeAtMs) {
       return {ok: false, nextChangeAtMs}
     }
-    const remaining = await redis.zIncrBy(TEAM_MEMBERS_KEY, existing.slug, -1)
-    if (remaining <= 0) {
-      await redis.zRem(TEAM_MEMBERS_KEY, [existing.slug])
-    }
   }
 
   const isSameTeam = existing !== null && existing.slug === teamData.slug
@@ -263,6 +263,18 @@ export async function dbSetUserPickedTeam(
     redis.hSet(TEAM_META_KEY, {[pickedTeam.slug]: JSON.stringify(meta)}),
     redis.hSet(userTeamsKey(t3), {[username]: pickedTeam.slug}),
   ]
+
+  if (existing && existing.slug !== teamData.slug) {
+    const oldSlug = existing.slug
+    tasks.push(
+      redis.zIncrBy(TEAM_MEMBERS_KEY, oldSlug, -1).then(remaining => {
+        if (remaining <= 0) {
+          return redis.zRem(TEAM_MEMBERS_KEY, [oldSlug])
+        }
+        return 0
+      }),
+    )
+  }
 
   if (!isSameTeam) {
     tasks.push(redis.zIncrBy(TEAM_MEMBERS_KEY, pickedTeam.slug, 1))
