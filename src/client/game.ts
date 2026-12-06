@@ -6,39 +6,52 @@ import {
   showToast,
 } from '@devvit/web/client'
 import {
-  DEFAULT_TEAMS,
+  buildTeamVisuals,
   formatFullGoals,
   formatShortGoals,
   type GameInitRsp,
   type LeaderboardEntry,
+  normalizeSubredditInput,
+  type PickedTeam,
+  type TeamLookupRsp,
   type TeamStanding,
+  type TeamSuggestion,
 } from '../shared/api.ts'
 import {
   ApiError,
   fetchInit,
   fetchLeaderboard,
-  fetchSelectTeam,
+  fetchLookupTeam,
+  fetchPickTeam,
   fetchShareScore,
   fetchSubmitScore,
+  fetchTeamSuggestions,
 } from './fetch.ts'
 import {SoundEffects} from './game/audio.ts'
-import {createCrestElement, drawFourPointSparkle} from './game/crests.ts'
+import {createTeamBadgeElement, preloadTeamLogo} from './game/crests.ts'
 import {drawFlatSoccerBall, drawKeeperHeadPeek} from './game/dogs.ts'
 import {PenaltyGameEngine} from './game/engine.ts'
 import {
-  buildMatchPairs,
-  formatUpdatedTime,
+  buildPrimaryMatchPair,
   type MatchPair,
-  renderMatchCards,
   renderPersonalLeaderboard,
+  renderPlayButtonCard,
+  renderPlaySkeleton,
+  renderRowsSkeleton,
   renderStandingsRows,
 } from './ui/leaderboard.ts'
 
-type AppScreen = 'menu' | 'join' | 'play'
+type AppScreen = 'menu' | 'picker' | 'play'
 type MenuTab = 'results' | 'play' | 'standings'
+type LookupCandidate = Extract<TeamLookupRsp, {valid: true}>['team']
 
+const appShellEl = document.querySelector('.app-shell') as HTMLElement
+const stageFrameEl = document.querySelector('.stage-frame') as HTMLElement
+const stadiumBgCanvas = document.getElementById(
+  'stadium-bg-canvas',
+) as HTMLCanvasElement
 const screenMenu = document.getElementById('screen-menu') as HTMLElement
-const screenJoin = document.getElementById('screen-join') as HTMLElement
+const screenPicker = document.getElementById('screen-picker') as HTMLElement
 const screenPlay = document.getElementById('screen-play') as HTMLElement
 
 // Game Menu elements
@@ -58,45 +71,112 @@ const tabStandingsBtn = document.getElementById(
 const panelPlay = document.getElementById('panel-play') as HTMLElement
 const panelStandings = document.getElementById('panel-standings') as HTMLElement
 const panelResults = document.getElementById('panel-results') as HTMLElement
+const menuErrorRow = document.getElementById('menu-error-row') as HTMLElement
+const menuErrorText = document.getElementById(
+  'menu-error-text',
+) as HTMLSpanElement
+const menuRetryBtn = document.getElementById(
+  'menu-retry-btn',
+) as HTMLButtonElement
+const menuTeamBadge = document.getElementById(
+  'menu-team-badge',
+) as HTMLDivElement
+const menuTeamLabel = document.getElementById(
+  'menu-team-label',
+) as HTMLSpanElement
+const menuTeamName = document.getElementById(
+  'menu-team-name',
+) as HTMLSpanElement
+const menuChangeTeamBtn = document.getElementById(
+  'menu-change-team-btn',
+) as HTMLButtonElement
 const playInfoRow = document.getElementById('play-info-row') as HTMLElement
 const dismissPlayInfoBtn = document.getElementById(
   'dismiss-play-info',
 ) as HTMLButtonElement
-const playUpdatedEl = document.getElementById('play-updated') as HTMLSpanElement
-const standingsUpdatedEl = document.getElementById(
-  'standings-updated',
-) as HTMLSpanElement
-const resultsUpdatedEl = document.getElementById(
-  'results-updated',
-) as HTMLSpanElement
 const matchCardsList = document.getElementById(
   'match-cards-list',
 ) as HTMLDivElement
 const standingsRowsEl = document.getElementById(
   'standings-rows',
 ) as HTMLDivElement
+const resultsModeTotalBtn = document.getElementById(
+  'results-mode-total',
+) as HTMLButtonElement
+const resultsModeMaxBtn = document.getElementById(
+  'results-mode-max',
+) as HTMLButtonElement
+const resultsListHeadingEl = document.getElementById(
+  'results-list-heading',
+) as HTMLHeadingElement
 const menuResTotalEl = document.getElementById(
   'menu-res-total',
 ) as HTMLSpanElement
 const menuResBestEl = document.getElementById(
   'menu-res-best',
 ) as HTMLSpanElement
-const resultsPlayerListEl = document.getElementById(
-  'results-player-list',
+const resultsTotalListEl = document.getElementById(
+  'results-total-list',
+) as HTMLDivElement
+const resultsMaxListEl = document.getElementById(
+  'results-max-list',
 ) as HTMLDivElement
 
-// Join Team screen elements
-const joinBgCanvas = document.getElementById(
-  'join-bg-canvas',
-) as HTMLCanvasElement
-const joinProgressFill = document.getElementById(
-  'join-progress-fill',
+// Desktop side panels (visible at >=900px only)
+const sideStandingsListEl = document.getElementById(
+  'side-standings-list',
 ) as HTMLDivElement
-const joinTitleEl = document.getElementById('join-title') as HTMLHeadingElement
-const joinTilesRow = document.getElementById('join-tiles-row') as HTMLDivElement
-const joinBackBtn = document.getElementById(
-  'join-back-btn',
+const sideDailyListEl = document.getElementById(
+  'side-daily-list',
+) as HTMLDivElement
+
+// Team Picker screen elements
+const pickerBgCanvas = document.getElementById(
+  'picker-bg-canvas',
+) as HTMLCanvasElement
+const pickerBackBtn = document.getElementById(
+  'picker-back-btn',
 ) as HTMLButtonElement
+const pickerCooldownNote = document.getElementById(
+  'picker-cooldown-note',
+) as HTMLDivElement
+const pickerInput = document.getElementById('picker-input') as HTMLInputElement
+const pickerClearBtn = document.getElementById(
+  'picker-clear-btn',
+) as HTMLButtonElement
+const pickerLookupBox = document.getElementById(
+  'picker-lookup-box',
+) as HTMLDivElement
+const pickerPreviewRow = document.getElementById(
+  'picker-preview-row',
+) as HTMLDivElement
+const pickerPreviewBadge = document.getElementById(
+  'picker-preview-badge',
+) as HTMLDivElement
+const pickerPreviewName = document.getElementById(
+  'picker-preview-name',
+) as HTMLSpanElement
+const pickerPreviewSub = document.getElementById(
+  'picker-preview-sub',
+) as HTMLSpanElement
+const pickerConfirmBtn = document.getElementById(
+  'picker-confirm-btn',
+) as HTMLButtonElement
+const pickerStatusRow = document.getElementById(
+  'picker-status-row',
+) as HTMLDivElement
+const pickerStatusText = document.getElementById(
+  'picker-status-text',
+) as HTMLSpanElement
+const pickerRetryBtn = document.getElementById(
+  'picker-retry-btn',
+) as HTMLButtonElement
+const pickerSuggestionsTitle = document.getElementById(
+  'picker-suggestions-title',
+) as HTMLSpanElement
+const pickerSuggestionsList = document.getElementById(
+  'picker-suggestions-list',
+) as HTMLDivElement
 
 // Play & Game Over elements
 const pitchCanvas = document.getElementById('pitch-canvas') as HTMLCanvasElement
@@ -124,6 +204,11 @@ const hudRightCrest = document.getElementById(
 const gameoverOverlay = document.getElementById(
   'gameover-overlay',
 ) as HTMLDivElement
+const goTeamBadge = document.getElementById('go-team-badge') as HTMLDivElement
+const goTeamName = document.getElementById('go-team-name') as HTMLSpanElement
+const goChangeTeamBtn = document.getElementById(
+  'go-change-team-btn',
+) as HTMLButtonElement
 const goTotalGoalsEl = document.getElementById(
   'go-total-goals',
 ) as HTMLSpanElement
@@ -142,52 +227,46 @@ const goStatusMsgEl = document.getElementById(
 const audio = new SoundEffects()
 let engine: PenaltyGameEngine | null = null
 
-const initialStandings: TeamStanding[] = DEFAULT_TEAMS.map(t => ({
-  ...t,
+const guestFallbackTeam: TeamStanding = {
+  ...buildTeamVisuals('memes', 'r/memes', null),
   goals: 0,
-}))
-let teams: TeamStanding[] = initialStandings
+}
+
+let teams: TeamStanding[] = []
 let players: LeaderboardEntry[] = []
+let totalGoalsPlayers: LeaderboardEntry[] = []
+let dailyPlayers: LeaderboardEntry[] = []
 let username: string | null = context.username ?? null
-let selectedTeamId: string | null = null
+let pickedTeam: PickedTeam | null = null
+let nextChangeAtMs: number | null = null
 let personalBest = 0
 let userTotalGoals = 0
-let updatedAtMs = Date.now()
+let userRank: number | null = null
+let userTotalGoalsRank: number | null = null
+let userDailyBest = 0
+let userDailyRank: number | null = null
 let postTitle = 'Pawnalty'
+let initLoaded = false
+let tabRefreshSeq = 0
 
-const defaultTeamA: TeamStanding = {
-  id: 'red',
-  name: 'r/memes',
-  color: '#f4402c',
-  accent: '#ff9689',
-  breed: 'hound',
-  crestStyle: 'flame',
-  goals: 0,
-}
-const defaultTeamB: TeamStanding = {
-  id: 'teal',
-  name: 'r/gaming',
-  color: '#19b5a5',
-  accent: '#7feae0',
-  breed: 'bulldog',
-  crestStyle: 'star',
-  goals: 0,
-}
-
-let activeScreen: AppScreen = 'menu'
-let activeMatchPair: MatchPair = {
-  teamA: initialStandings[0] ?? defaultTeamA,
-  teamB: initialStandings[1] ?? defaultTeamB,
-}
-let activeYourTeam: TeamStanding = initialStandings[0] ?? defaultTeamA
-let activeRivalTeam: TeamStanding = initialStandings[1] ?? defaultTeamB
+let activeMatchPair: MatchPair = buildPrimaryMatchPair(guestFallbackTeam, [])
+let activeYourTeam: TeamStanding = guestFallbackTeam
+let activeRivalTeam: TeamStanding = activeMatchPair.teamB
 let liveGoalsRun = 0
 let hasSharedRun = false
 
 let menuRafId: number | null = null
-let joinRafId: number | null = null
-let joinSparkleAnchor: {x: number; y: number} | null = null
-let joinTimerId: number | null = null
+let pickerRafId: number | null = null
+let stadiumBgRafId: number | null = null
+
+// Picker state
+let pickerReturnScreen: 'menu' | 'play' = 'menu'
+let pickerSuggestions: TeamSuggestion[] = []
+let pickerDebounceId: number | null = null
+let lookupAbortController: AbortController | null = null
+let pendingCandidate: LookupCandidate | null = null
+let lastLookupQuery = ''
+let isSavingTeam = false
 
 async function init(): Promise<void> {
   setupStaticIcons()
@@ -209,30 +288,51 @@ async function init(): Promise<void> {
   window.addEventListener('resize', () => {
     engine?.resize()
     resizeMenuHeaderCanvas()
-    resizeJoinCanvas()
+    resizePickerCanvas()
+    scheduleStadiumBackdropRender()
   })
 
   if (typeof ResizeObserver === 'function') {
     const ro = new ResizeObserver(() => {
       engine?.resize()
       resizeMenuHeaderCanvas()
-      resizeJoinCanvas()
+      resizePickerCanvas()
+      scheduleStadiumBackdropRender()
     })
     ro.observe(pitchCanvas)
     ro.observe(menuHeaderCanvas)
-    ro.observe(joinBgCanvas)
+    ro.observe(pickerBgCanvas)
+    ro.observe(appShellEl)
+    ro.observe(stageFrameEl)
   }
+  scheduleStadiumBackdropRender()
 
   // Menu navigation
   tabResultsBtn.addEventListener('click', () => setMenuTab('results'))
   tabPlayBtn.addEventListener('click', () => setMenuTab('play'))
   tabStandingsBtn.addEventListener('click', () => setMenuTab('standings'))
+  resultsModeTotalBtn.addEventListener('click', () => setResultsMode('total'))
+  resultsModeMaxBtn.addEventListener('click', () => setResultsMode('max'))
 
   dismissPlayInfoBtn.addEventListener('click', () => {
     playInfoRow.classList.add('hidden')
   })
 
+  menuRetryBtn.addEventListener('click', () => {
+    void loadInitialData()
+  })
+
+  menuChangeTeamBtn.addEventListener('click', () => {
+    openTeamPicker({required: false, returnTo: 'menu'})
+  })
+
+  goChangeTeamBtn.addEventListener('click', () => {
+    openTeamPicker({required: false, returnTo: 'play'})
+  })
+
   menuCloseBtn.addEventListener('click', ev => {
+    audio.stopOpeningScreen()
+    audio.stopAmbientCrowd()
     try {
       if (getWebViewMode() === 'expanded') {
         exitExpandedMode(ev)
@@ -244,12 +344,41 @@ async function init(): Promise<void> {
     window.location.href = `splash.html${window.location.hash}`
   })
 
-  joinBackBtn.addEventListener('click', () => {
-    cancelPendingJoin()
-    showScreen('menu')
-    renderMenu()
+  // Team picker listeners
+  pickerBackBtn.addEventListener('click', () => {
+    cancelPendingLookup()
+    showScreen(pickerReturnScreen)
+    if (pickerReturnScreen === 'menu') {
+      renderMenu()
+    }
   })
 
+  pickerInput.addEventListener('input', () => {
+    handlePickerInputChanged()
+  })
+
+  pickerClearBtn.addEventListener('click', () => {
+    pickerInput.value = ''
+    pickerClearBtn.classList.add('hidden')
+    pendingCandidate = null
+    cancelPendingLookup()
+    pickerLookupBox.classList.add('hidden')
+    renderSuggestionsList()
+    pickerInput.focus()
+  })
+
+  pickerRetryBtn.addEventListener('click', () => {
+    const query = lastLookupQuery || pickerInput.value
+    if (query.trim()) {
+      void runSubredditLookup(query)
+    }
+  })
+
+  pickerConfirmBtn.addEventListener('click', () => {
+    void handleConfirmPickedTeam()
+  })
+
+  // Play & Game Over listeners
   playMuteBtn.addEventListener('click', () => {
     const nextMuted = !audio.isMuted()
     audio.setMuted(nextMuted)
@@ -282,28 +411,91 @@ async function init(): Promise<void> {
   showScreen('menu')
   renderMenu()
 
+  const startCrowdOnGesture = () => {
+    window.removeEventListener('pointerdown', startCrowdOnGesture, true)
+    window.removeEventListener('keydown', startCrowdOnGesture, true)
+    audio.unlock()
+  }
+  window.addEventListener('pointerdown', startCrowdOnGesture, true)
+  window.addEventListener('keydown', startCrowdOnGesture, true)
+
+  if (audio.consumePendingOpeningFlag() && !audio.isMuted()) {
+    audio.unlock()
+    void audio.playOpeningScreen(true, true)
+  } else {
+    audio.enableConstantCrowd()
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      audio.stopOpeningScreen()
+      audio.stopAmbientCrowd()
+      return
+    }
+    if (!audio.isMuted()) {
+      audio.unlock()
+    }
+  })
+
+  await loadInitialData()
+}
+
+async function loadInitialData(): Promise<void> {
+  menuErrorRow.classList.add('hidden')
   try {
     const data: GameInitRsp = await fetchInit()
+    initLoaded = true
     teams = data.teams
     players = data.players
+    totalGoalsPlayers = data.totalGoalsPlayers
+    dailyPlayers = data.dailyPlayers
     username = data.user.username ?? username
-    selectedTeamId = data.user.selectedTeamId
+    pickedTeam = data.user.pickedTeam
+    preloadTeamLogo(pickedTeam?.iconUrl)
+    nextChangeAtMs = data.user.nextChangeAtMs
     personalBest = data.user.best
     userTotalGoals = data.user.totalGoals
-    updatedAtMs = data.updatedAtMs
+    userRank = data.user.rank
+    userTotalGoalsRank = data.user.totalGoalsRank
+    userDailyBest = data.user.dailyBest
+    userDailyRank = data.user.dailyRank
     postTitle = data.postTitle || 'Pawnalty'
 
-    const pairs = buildMatchPairs(teams)
-    if (pairs[0]) {
-      activeMatchPair =
-        pairs.find(
-          p => p.teamA.id === selectedTeamId || p.teamB.id === selectedTeamId,
-        ) ?? pairs[0]
-    }
+    syncActiveMatchPair()
     renderMenu()
+
+    // Logged-in user with no saved team must pick one before play starts.
+    if (username !== null && pickedTeam === null) {
+      openTeamPicker({required: true, returnTo: 'menu'})
+    }
   } catch (err) {
-    showToast(err instanceof Error ? err.message : 'Unable to load match data')
+    const msg = err instanceof Error ? err.message : 'Unable to load match data'
+    menuErrorText.textContent = msg
+    menuErrorRow.classList.remove('hidden')
+    if (!initLoaded) {
+      renderSidePanelsError()
+    }
+    showToast(msg)
   }
+}
+
+function getYourTeamStanding(): TeamStanding {
+  if (pickedTeam) {
+    const fromStandings = teams.find(t => t.id === pickedTeam?.slug)
+    if (fromStandings) return fromStandings
+    return {
+      ...buildTeamVisuals(pickedTeam.slug, pickedTeam.name, pickedTeam.iconUrl),
+      goals: 0,
+    }
+  }
+  return teams.find(t => t.id === 'memes') ?? guestFallbackTeam
+}
+
+function syncActiveMatchPair(): void {
+  const yourTeam = getYourTeamStanding()
+  activeMatchPair = buildPrimaryMatchPair(yourTeam, teams)
+  activeYourTeam = activeMatchPair.teamA
+  activeRivalTeam = activeMatchPair.teamB
 }
 
 function setupStaticIcons(): void {
@@ -321,21 +513,31 @@ function updatePlayMuteIcon(): void {
 }
 
 function showScreen(screen: AppScreen): void {
-  activeScreen = screen
   screenMenu.classList.toggle('hidden', screen !== 'menu')
-  screenJoin.classList.toggle('hidden', screen !== 'join')
+  screenPicker.classList.toggle('hidden', screen !== 'picker')
   screenPlay.classList.toggle('hidden', screen !== 'play')
 
   if (screen === 'menu') {
     startMenuHeaderLoop()
-    stopJoinLoop()
-  } else if (screen === 'join') {
+    stopPickerLoop()
+  } else if (screen === 'picker') {
     stopMenuHeaderLoop()
-    startJoinLoop()
+    startPickerLoop()
   } else {
     stopMenuHeaderLoop()
-    stopJoinLoop()
+    stopPickerLoop()
   }
+}
+
+function setResultsMode(mode: 'total' | 'max'): void {
+  const isTotal = mode === 'total'
+  resultsModeTotalBtn.classList.toggle('is-active', isTotal)
+  resultsModeMaxBtn.classList.toggle('is-active', !isTotal)
+  resultsModeTotalBtn.setAttribute('aria-pressed', `${isTotal}`)
+  resultsModeMaxBtn.setAttribute('aria-pressed', `${!isTotal}`)
+  resultsListHeadingEl.textContent = isTotal ? 'Total goals' : 'Maximum goals'
+  resultsTotalListEl.classList.toggle('hidden', !isTotal)
+  resultsMaxListEl.classList.toggle('hidden', isTotal)
 }
 
 function setMenuTab(tab: MenuTab): void {
@@ -346,116 +548,491 @@ function setMenuTab(tab: MenuTab): void {
   panelResults.classList.toggle('hidden', tab !== 'results')
   panelPlay.classList.toggle('hidden', tab !== 'play')
   panelStandings.classList.toggle('hidden', tab !== 'standings')
+
+  if (initLoaded) {
+    void refreshLeaderboardInBackground()
+  }
+}
+
+async function refreshLeaderboardInBackground(): Promise<void> {
+  const seq = ++tabRefreshSeq
+  try {
+    const rsp = await fetchLeaderboard()
+    if (seq !== tabRefreshSeq) return
+    teams = rsp.teams
+    players = rsp.players
+    totalGoalsPlayers = rsp.totalGoalsPlayers
+    dailyPlayers = rsp.dailyPlayers
+    username = rsp.user.username ?? username
+    pickedTeam = rsp.user.pickedTeam
+    preloadTeamLogo(pickedTeam?.iconUrl)
+    nextChangeAtMs = rsp.user.nextChangeAtMs
+    personalBest = rsp.user.best
+    userTotalGoals = rsp.user.totalGoals
+    userRank = rsp.user.rank
+    userTotalGoalsRank = rsp.user.totalGoalsRank
+    userDailyBest = rsp.user.dailyBest
+    userDailyRank = rsp.user.dailyRank
+
+    syncActiveMatchPair()
+    renderMenu()
+  } catch {
+    // Keep displaying the previous data silently if a background refresh fails.
+  }
 }
 
 function renderMenu(): void {
-  const updatedStr = formatUpdatedTime(updatedAtMs)
-  playUpdatedEl.textContent = updatedStr
-  standingsUpdatedEl.textContent = updatedStr
-  resultsUpdatedEl.textContent = updatedStr
+  if (!initLoaded) {
+    menuResTotalEl.textContent = '-'
+    menuResBestEl.textContent = '-'
+    renderMenuTeamCard()
+    renderPlaySkeleton(matchCardsList)
+    renderRowsSkeleton(standingsRowsEl, 4)
+    renderRowsSkeleton(resultsTotalListEl, 4)
+    renderRowsSkeleton(resultsMaxListEl, 4)
+    renderSidePanels()
+    return
+  }
 
   menuResTotalEl.textContent = formatFullGoals(userTotalGoals)
   menuResBestEl.textContent = `${personalBest}`
 
-  renderMatchCards(matchCardsList, teams, pair => openJoinTeamScreen(pair))
-  renderStandingsRows(standingsRowsEl, teams, selectedTeamId)
-  renderPersonalLeaderboard(resultsPlayerListEl, players, teams, username)
+  syncActiveMatchPair()
+  renderMenuTeamCard()
+  renderPlayButtonCard(
+    matchCardsList,
+    activeYourTeam,
+    username !== null,
+    () => {
+      audio.unlock()
+      startPitchShootout()
+    },
+  )
+  renderStandingsRows(standingsRowsEl, teams, pickedTeam?.slug ?? null)
+  renderPersonalLeaderboard(resultsTotalListEl, totalGoalsPlayers, teams, {
+    currentUsername: username,
+    currentUserRank: userTotalGoalsRank,
+    currentUserBest: userTotalGoals,
+    currentUserTeamId: pickedTeam?.slug ?? null,
+    emptyMessage: 'No goals scored yet — tap Play to kick off!',
+  })
+  renderPersonalLeaderboard(resultsMaxListEl, players, teams, {
+    currentUsername: username,
+    currentUserRank: userRank,
+    currentUserBest: personalBest,
+    currentUserTeamId: pickedTeam?.slug ?? null,
+    emptyMessage: 'No streaks posted yet — tap Play to kick off!',
+  })
+  renderSidePanels()
 }
 
-function openJoinTeamScreen(pair: MatchPair): void {
-  activeMatchPair = pair
-  cancelPendingJoin()
-  joinSparkleAnchor = null
-  joinProgressFill.style.width = '0%'
-  joinTitleEl.textContent = 'Join your subreddit'
-
-  joinTilesRow.replaceChildren()
-  for (const team of [pair.teamA, pair.teamB]) {
-    const tile = document.createElement('button')
-    tile.type = 'button'
-    tile.className = `join-tile${team.id === selectedTeamId ? ' is-picked' : ''}`
-    tile.append(createCrestElement(team, 88))
-
-    const label = document.createElement('span')
-    label.className = 'join-tile-name'
-    label.textContent = team.name
-    tile.append(label)
-
-    tile.addEventListener('click', () => {
-      void handleJoinTileClick(team, pair, tile)
-    })
-    joinTilesRow.append(tile)
+function renderSidePanels(): void {
+  if (!initLoaded) {
+    renderRowsSkeleton(sideStandingsListEl, 5)
+    renderRowsSkeleton(sideDailyListEl, 5)
+    return
   }
 
-  showScreen('join')
-  resizeJoinCanvas()
+  renderStandingsRows(
+    sideStandingsListEl,
+    teams,
+    pickedTeam?.slug ?? null,
+    'No teams on the board yet — pick a subreddit!',
+  )
+  renderPersonalLeaderboard(sideDailyListEl, dailyPlayers, teams, {
+    currentUsername: username,
+    currentUserRank: userDailyRank,
+    currentUserBest: userDailyBest,
+    currentUserTeamId: pickedTeam?.slug ?? null,
+    emptyMessage: 'No runs recorded today yet — kick off!',
+  })
 }
 
-async function handleJoinTileClick(
-  chosenTeam: TeamStanding,
-  pair: MatchPair,
-  tileEl: HTMLButtonElement,
-): Promise<void> {
-  if (joinTimerId !== null) return
-  audio.unlock()
-  audio.playBark()
-
-  selectedTeamId = chosenTeam.id
-  activeYourTeam = chosenTeam
-  activeRivalTeam = chosenTeam.id === pair.teamA.id ? pair.teamB : pair.teamA
-
-  for (const child of joinTilesRow.children) {
-    child.classList.remove('is-picked')
+function renderSidePanelsError(): void {
+  for (const el of [sideStandingsListEl, sideDailyListEl]) {
+    el.replaceChildren()
+    const msg = document.createElement('p')
+    msg.className = 'side-panel-state'
+    msg.textContent = 'Unable to load scoreboard.'
+    el.append(msg)
   }
-  tileEl.classList.add('is-picked')
+}
 
-  // Position yellow 4-point sparkles around the chosen tile!
-  const canvasRect = joinBgCanvas.getBoundingClientRect()
-  const tileRect = tileEl.getBoundingClientRect()
-  joinSparkleAnchor = {
-    x: tileRect.left - canvasRect.left + tileRect.width / 2,
-    y: tileRect.top - canvasRect.top + tileRect.height / 2,
+function renderMenuTeamCard(): void {
+  if (!initLoaded) {
+    const badgeSkel = document.createElement('div')
+    badgeSkel.className = 'skeleton-badge skeleton-shimmer'
+    menuTeamBadge.replaceChildren(badgeSkel)
+
+    const labelSkel = document.createElement('div')
+    labelSkel.className = 'skeleton-line is-short skeleton-shimmer'
+    menuTeamLabel.replaceChildren(labelSkel)
+
+    const nameSkel = document.createElement('div')
+    nameSkel.className = 'skeleton-line is-med skeleton-shimmer'
+    menuTeamName.replaceChildren(nameSkel)
+
+    menuChangeTeamBtn.classList.add('hidden')
+    return
   }
 
-  joinTitleEl.textContent = `Joining ${chosenTeam.name} fans…`
-  joinProgressFill.style.width = '100%'
+  if (username === null) {
+    menuTeamBadge.replaceChildren(createTeamBadgeElement(guestFallbackTeam, 30))
+    menuTeamLabel.textContent = 'Guest mode'
+    menuTeamName.textContent = 'Log in to play for your team'
+    menuChangeTeamBtn.classList.add('hidden')
+    return
+  }
 
-  const savePromise = fetchSelectTeam(chosenTeam.id)
-    .then(rsp => {
-      selectedTeamId = rsp.selectedTeamId
-      teams = rsp.teams
-      activeYourTeam = teams.find(t => t.id === chosenTeam.id) ?? chosenTeam
-      activeRivalTeam =
-        teams.find(t => t.id === activeRivalTeam.id) ?? activeRivalTeam
-    })
-    .catch(err => {
-      if (err instanceof ApiError && err.status === 401) {
-        return
-      }
-      showToast(err instanceof Error ? err.message : 'Saved locally')
-    })
+  if (pickedTeam) {
+    menuTeamBadge.replaceChildren(createTeamBadgeElement(pickedTeam, 30))
+    menuTeamLabel.textContent = 'Playing for'
+    menuTeamName.textContent = pickedTeam.name
+    menuChangeTeamBtn.classList.remove('hidden')
+    return
+  }
 
-  await new Promise<void>(resolve => {
-    joinTimerId = window.setTimeout(() => {
-      joinTimerId = null
-      resolve()
-    }, 640)
+  menuTeamBadge.replaceChildren(createTeamBadgeElement(guestFallbackTeam, 30))
+  menuTeamLabel.textContent = 'No team selected'
+  menuTeamName.textContent = 'Pick your subreddit'
+  menuChangeTeamBtn.classList.remove('hidden')
+}
+
+// ---------------------------------------------------------------------------
+// Team Picker Flow
+// ---------------------------------------------------------------------------
+function isOnChangeCooldown(): boolean {
+  return (
+    pickedTeam !== null &&
+    nextChangeAtMs !== null &&
+    Date.now() < nextChangeAtMs
+  )
+}
+
+function formatNextChangeText(targetMs: number): string {
+  const remainingMs = Math.max(0, targetMs - Date.now())
+  const totalMins = Math.ceil(remainingMs / 60_000)
+  const hours = Math.floor(totalMins / 60)
+  const mins = totalMins % 60
+  const dateStr = new Date(targetMs).toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+  const waitStr = hours > 0 ? `${hours}h ${mins}m` : `${Math.max(1, mins)}m`
+  return `Team changes are limited to once per 24h. Next change in ${waitStr} (around ${dateStr}).`
+}
+
+function openTeamPicker(opts: {
+  required: boolean
+  returnTo: 'menu' | 'play'
+}): void {
+  pickerReturnScreen = opts.returnTo
+  cancelPendingLookup()
+  pendingCandidate = null
+  isSavingTeam = false
+
+  pickerBackBtn.classList.toggle('hidden', opts.required)
+
+  if (pickedTeam && isOnChangeCooldown() && nextChangeAtMs !== null) {
+    pickerCooldownNote.textContent = formatNextChangeText(nextChangeAtMs)
+    pickerCooldownNote.classList.remove('hidden')
+  } else {
+    pickerCooldownNote.classList.add('hidden')
+  }
+
+  if (pickedTeam) {
+    pickerInput.value = pickedTeam.name
+    pickerClearBtn.classList.remove('hidden')
+    showLookupPreview({
+      slug: pickedTeam.slug,
+      name: pickedTeam.name,
+      iconUrl: pickedTeam.iconUrl,
+      color: pickedTeam.color,
+      accent: pickedTeam.accent,
+      crestStyle: pickedTeam.crestStyle,
+    })
+  } else {
+    pickerInput.value = ''
+    pickerClearBtn.classList.add('hidden')
+    pickerLookupBox.classList.add('hidden')
+  }
+
+  showScreen('picker')
+  resizePickerCanvas()
+  void loadPickerSuggestions()
+}
+
+async function loadPickerSuggestions(): Promise<void> {
+  pickerSuggestionsList.replaceChildren()
+  const loading = document.createElement('div')
+  loading.className = 'picker-empty'
+  loading.textContent = 'Loading teams...'
+  pickerSuggestionsList.append(loading)
+
+  try {
+    const rsp = await fetchTeamSuggestions()
+    pickerSuggestions = rsp.suggestions
+    renderSuggestionsList()
+  } catch {
+    pickerSuggestionsList.replaceChildren()
+    const errRow = document.createElement('div')
+    errRow.className = 'picker-empty'
+    errRow.textContent = 'Could not load suggested teams.'
+    const retry = document.createElement('button')
+    retry.type = 'button'
+    retry.className = 'retry-pill-btn'
+    retry.style.marginTop = '6px'
+    retry.textContent = 'Retry'
+    retry.addEventListener('click', () => {
+      void loadPickerSuggestions()
+    })
+    errRow.append(document.createElement('br'), retry)
+    pickerSuggestionsList.append(errRow)
+  }
+}
+
+function renderSuggestionsList(): void {
+  const rawFilter = pickerInput.value
+    .trim()
+    .replace(/^\/+/, '')
+    .replace(/^r\//i, '')
+    .toLowerCase()
+
+  const filtered = pickerSuggestions.filter(item => {
+    if (!rawFilter) return true
+    return (
+      item.slug.includes(rawFilter) ||
+      item.name.toLowerCase().includes(rawFilter)
+    )
   })
 
-  await savePromise
-  if (activeScreen === 'join') {
-    startPitchShootout()
+  pickerSuggestionsTitle.textContent = rawFilter
+    ? 'Matching subreddits'
+    : 'Popular & suggested teams'
+
+  pickerSuggestionsList.replaceChildren()
+
+  if (filtered.length === 0) {
+    const empty = document.createElement('div')
+    empty.className = 'picker-empty'
+    empty.textContent = rawFilter
+      ? 'No matching suggestions — press check above to look up any subreddit.'
+      : 'Type any subreddit name above to get started.'
+    pickerSuggestionsList.append(empty)
+    return
+  }
+
+  for (const item of filtered) {
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    const isCurrent = pickedTeam?.slug === item.slug
+    btn.className = `picker-suggestion-btn${isCurrent ? ' is-current' : ''}`
+
+    const badge = createTeamBadgeElement(item, 28)
+
+    const nameEl = document.createElement('span')
+    nameEl.className = 'picker-suggestion-name'
+    nameEl.textContent = item.name
+
+    const metaEl = document.createElement('span')
+    metaEl.className = 'picker-suggestion-meta'
+    if (isCurrent) {
+      metaEl.textContent = 'Current'
+    } else if (item.members > 0) {
+      metaEl.textContent = `${item.members} ${item.members === 1 ? 'fan' : 'fans'}`
+    } else {
+      metaEl.textContent = 'Popular'
+    }
+
+    btn.append(badge, nameEl, metaEl)
+    btn.addEventListener('click', () => {
+      pickerInput.value = item.name
+      pickerClearBtn.classList.remove('hidden')
+      renderSuggestionsList()
+      cancelPendingLookup()
+      void runSubredditLookup(item.name)
+    })
+
+    pickerSuggestionsList.append(btn)
   }
 }
 
-function cancelPendingJoin(): void {
-  if (joinTimerId !== null) {
-    window.clearTimeout(joinTimerId)
-    joinTimerId = null
+function handlePickerInputChanged(): void {
+  const raw = pickerInput.value
+  pickerClearBtn.classList.toggle('hidden', raw.length === 0)
+  renderSuggestionsList()
+  cancelPendingLookup()
+
+  const trimmed = raw.trim()
+  if (!trimmed) {
+    pendingCandidate = null
+    pickerLookupBox.classList.add('hidden')
+    return
+  }
+
+  pickerDebounceId = window.setTimeout(() => {
+    pickerDebounceId = null
+    void runSubredditLookup(trimmed)
+  }, 400)
+}
+
+function cancelPendingLookup(): void {
+  if (pickerDebounceId !== null) {
+    window.clearTimeout(pickerDebounceId)
+    pickerDebounceId = null
+  }
+  if (lookupAbortController) {
+    lookupAbortController.abort()
+    lookupAbortController = null
   }
 }
 
+async function runSubredditLookup(rawName: string): Promise<void> {
+  lastLookupQuery = rawName
+  const normalized = normalizeSubredditInput(rawName)
+  if (!normalized) {
+    pendingCandidate = null
+    showLookupStatus("Can't use that one", true, false)
+    return
+  }
+
+  if (lookupAbortController) {
+    lookupAbortController.abort()
+  }
+  const controller = new AbortController()
+  lookupAbortController = controller
+
+  pendingCandidate = null
+  showLookupStatus(`Checking r/${normalized}…`, false, false)
+
+  try {
+    const rsp = await fetchLookupTeam(rawName, controller.signal)
+    if (controller.signal.aborted) return
+
+    if (!rsp.valid) {
+      pendingCandidate = null
+      showLookupStatus(rsp.reason || "Can't use that one", true, false)
+      return
+    }
+
+    showLookupPreview(rsp.team)
+  } catch (err) {
+    if (controller.signal.aborted) return
+    pendingCandidate = null
+    const msg =
+      err instanceof Error ? err.message : 'Lookup failed. Please try again.'
+    showLookupStatus(msg, true, true)
+  }
+}
+
+function showLookupStatus(
+  text: string,
+  isError: boolean,
+  showRetry: boolean,
+): void {
+  pickerLookupBox.classList.remove('hidden')
+  pickerPreviewRow.classList.add('hidden')
+  pickerStatusRow.classList.remove('hidden')
+  pickerStatusText.textContent = text
+  pickerStatusText.classList.toggle('is-error', isError)
+  pickerRetryBtn.classList.toggle('hidden', !showRetry)
+}
+
+function showLookupPreview(team: LookupCandidate): void {
+  pendingCandidate = team
+  pickerLookupBox.classList.remove('hidden')
+  pickerStatusRow.classList.add('hidden')
+  pickerPreviewRow.classList.remove('hidden')
+
+  pickerPreviewBadge.replaceChildren(createTeamBadgeElement(team, 36))
+  pickerPreviewName.textContent = team.name
+
+  const isSame = pickedTeam !== null && pickedTeam.slug === team.slug
+  const onCooldown = !isSame && isOnChangeCooldown()
+
+  if (isSame) {
+    pickerPreviewSub.textContent = 'Your current team'
+    pickerConfirmBtn.textContent = 'Current'
+    pickerConfirmBtn.disabled = true
+  } else if (onCooldown) {
+    pickerPreviewSub.textContent = 'Wait 24h to switch'
+    pickerConfirmBtn.textContent = 'Locked'
+    pickerConfirmBtn.disabled = true
+  } else {
+    pickerPreviewSub.textContent = 'Ready to play'
+    pickerConfirmBtn.textContent = 'Confirm'
+    pickerConfirmBtn.disabled = false
+  }
+}
+
+async function handleConfirmPickedTeam(): Promise<void> {
+  if (!pendingCandidate || isSavingTeam) return
+  if (pickedTeam && pickedTeam.slug === pendingCandidate.slug) return
+  if (isOnChangeCooldown()) return
+
+  isSavingTeam = true
+  pickerConfirmBtn.disabled = true
+  pickerConfirmBtn.textContent = 'Saving...'
+
+  try {
+    const rsp = await fetchPickTeam(pendingCandidate.slug)
+    pickedTeam = rsp.pickedTeam
+    preloadTeamLogo(pickedTeam.iconUrl)
+    nextChangeAtMs = rsp.nextChangeAtMs
+    teams = rsp.teams
+    syncActiveMatchPair()
+    renderSidePanels()
+
+    showToast({
+      text: `Playing for ${rsp.pickedTeam.name}!`,
+      appearance: 'success',
+    })
+
+    if (pickerReturnScreen === 'play') {
+      updateGameOverTeamPill()
+      showScreen('play')
+    } else {
+      showScreen('menu')
+      renderMenu()
+    }
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 429) {
+      if (err.nextChangeAtMs !== undefined) {
+        nextChangeAtMs = err.nextChangeAtMs
+        pickerCooldownNote.textContent = formatNextChangeText(
+          err.nextChangeAtMs,
+        )
+        pickerCooldownNote.classList.remove('hidden')
+      }
+      showLookupStatus(err.message, true, false)
+    } else {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to save team right now'
+      showLookupStatus(msg, true, true)
+    }
+  } finally {
+    isSavingTeam = false
+    if (pendingCandidate) {
+      pickerConfirmBtn.textContent = 'Confirm'
+      pickerConfirmBtn.disabled =
+        (pickedTeam !== null && pickedTeam.slug === pendingCandidate.slug) ||
+        isOnChangeCooldown()
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Play & Game Over
+// ---------------------------------------------------------------------------
 function startPitchShootout(): void {
+  if (username !== null && pickedTeam === null) {
+    openTeamPicker({required: true, returnTo: 'menu'})
+    return
+  }
+
+  audio.stopOpeningScreen()
+  audio.enableConstantCrowd()
+  audio.unlock()
   liveGoalsRun = 0
   hasSharedRun = false
   showScreen('play')
@@ -464,13 +1041,9 @@ function startPitchShootout(): void {
   hudPlusBadge.classList.add('hidden')
   goStatusMsgEl.textContent = ''
 
-  // Refresh team references from latest standings.
-  activeYourTeam = teams.find(t => t.id === activeYourTeam.id) ?? activeYourTeam
-  activeRivalTeam =
-    teams.find(t => t.id === activeRivalTeam.id) ?? activeRivalTeam
-
-  hudLeftCrest.replaceChildren(createCrestElement(activeYourTeam, 32))
-  hudRightCrest.replaceChildren(createCrestElement(activeRivalTeam, 32))
+  syncActiveMatchPair()
+  hudLeftCrest.replaceChildren(createTeamBadgeElement(activeYourTeam, 32))
+  hudRightCrest.replaceChildren(createTeamBadgeElement(activeRivalTeam, 32))
   updateBottomHud(false)
 
   engine?.resize()
@@ -493,6 +1066,20 @@ function updateBottomHud(isGameOver: boolean): void {
     : formatShortGoals(rivalTotal)
 }
 
+function updateGameOverTeamPill(): void {
+  if (username === null) {
+    goTeamBadge.replaceChildren(createTeamBadgeElement(guestFallbackTeam, 22))
+    goTeamName.textContent = 'Log in to play for your team'
+    goChangeTeamBtn.classList.add('hidden')
+    return
+  }
+
+  const displayTeam = pickedTeam ?? activeYourTeam
+  goTeamBadge.replaceChildren(createTeamBadgeElement(displayTeam, 22))
+  goTeamName.textContent = displayTeam.name
+  goChangeTeamBtn.classList.remove('hidden')
+}
+
 async function handleRoundEnd(streak: number): Promise<void> {
   liveGoalsRun = streak
   hasSharedRun = false
@@ -502,10 +1089,16 @@ async function handleRoundEnd(streak: number): Promise<void> {
   }
   const optimisticTotal = userTotalGoals + streak
 
+  updateGameOverTeamPill()
   goTotalGoalsEl.textContent = formatFullGoals(optimisticTotal)
   goBestGameEl.textContent = `${personalBest}`
-  goShareBtn.disabled = streak <= 0
-  goStatusMsgEl.textContent = streak > 0 ? 'Saving goals...' : ''
+  goShareBtn.disabled = streak <= 0 || username === null
+  goStatusMsgEl.textContent =
+    username === null
+      ? 'Log in to play for your team'
+      : streak > 0
+        ? 'Saving goals...'
+        : ''
 
   if (streak > 0) {
     hudPlusBadge.textContent = `+${streak}`
@@ -522,19 +1115,26 @@ async function handleRoundEnd(streak: number): Promise<void> {
   updateBottomHud(true)
   gameoverOverlay.classList.remove('hidden')
 
+  if (username === null) {
+    return
+  }
+
   try {
     if (streak > 0) {
       const rsp = await fetchSubmitScore(activeYourTeam.id, streak)
       personalBest = rsp.best
       userTotalGoals = rsp.userTotalGoals
+      userRank = rsp.userRank
+      userTotalGoalsRank = rsp.userTotalGoalsRank
+      userDailyBest = rsp.userDailyBest
+      userDailyRank = rsp.userDailyRank
       teams = rsp.teams
       players = rsp.players
-      updatedAtMs = rsp.updatedAtMs
+      totalGoalsPlayers = rsp.totalGoalsPlayers
+      dailyPlayers = rsp.dailyPlayers
 
-      activeYourTeam =
-        teams.find(t => t.id === activeYourTeam.id) ?? activeYourTeam
-      activeRivalTeam =
-        teams.find(t => t.id === activeRivalTeam.id) ?? activeRivalTeam
+      syncActiveMatchPair()
+      renderSidePanels()
 
       goTotalGoalsEl.textContent = formatFullGoals(userTotalGoals)
       goBestGameEl.textContent = `${personalBest}`
@@ -546,14 +1146,17 @@ async function handleRoundEnd(streak: number): Promise<void> {
       const rsp = await fetchLeaderboard()
       teams = rsp.teams
       players = rsp.players
+      totalGoalsPlayers = rsp.totalGoalsPlayers
+      dailyPlayers = rsp.dailyPlayers
       personalBest = rsp.user.best
       userTotalGoals = rsp.user.totalGoals
-      updatedAtMs = rsp.updatedAtMs
+      userRank = rsp.user.rank
+      userTotalGoalsRank = rsp.user.totalGoalsRank
+      userDailyBest = rsp.user.dailyBest
+      userDailyRank = rsp.user.dailyRank
 
-      activeYourTeam =
-        teams.find(t => t.id === activeYourTeam.id) ?? activeYourTeam
-      activeRivalTeam =
-        teams.find(t => t.id === activeRivalTeam.id) ?? activeRivalTeam
+      syncActiveMatchPair()
+      renderSidePanels()
 
       goTotalGoalsEl.textContent = formatFullGoals(userTotalGoals)
       goBestGameEl.textContent = `${personalBest}`
@@ -561,8 +1164,7 @@ async function handleRoundEnd(streak: number): Promise<void> {
     }
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
-      goStatusMsgEl.textContent =
-        'Sign in to Reddit to save goals to the leaderboard.'
+      goStatusMsgEl.textContent = 'Log in to play for your team'
     } else {
       goStatusMsgEl.textContent =
         err instanceof Error ? err.message : 'Unable to save score'
@@ -635,7 +1237,6 @@ function drawMenuHeader(timeSec: number): void {
   ctx.save()
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
-  // Blurred stadium crowd photo-style background + turf strip behind goal (Reference #1).
   ctx.fillStyle = '#c89b3c'
   ctx.fillRect(0, 0, w, h)
 
@@ -657,11 +1258,9 @@ function drawMenuHeader(timeSec: number): void {
   }
   ctx.restore()
 
-  // Green turf strip across bottom of header.
   ctx.fillStyle = '#5ca915'
   ctx.fillRect(0, h * 0.68, w, h * 0.32)
 
-  // Faint white goal frame & net behind header.
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)'
   ctx.lineWidth = 1.1
   ctx.beginPath()
@@ -684,10 +1283,8 @@ function drawMenuHeader(timeSec: number): void {
   ctx.lineTo(w * 0.88, h * 0.88)
   ctx.stroke()
 
-  // Large flat navy-and-white ball at top-left (tilted, partly cropped off top-left).
   drawFlatSoccerBall(ctx, 74, 8, 48, -0.35)
 
-  // Game name ("Pawnalty") in crisp white rounded type centered.
   const titleText = postTitle.length > 18 ? 'Pawnalty' : postTitle
   const titleSize = titleText.length > 12 ? 25 : 30
   ctx.font = `700 ${titleSize}px "Fredoka", "Nunito", ui-rounded, sans-serif`
@@ -698,11 +1295,7 @@ function drawMenuHeader(timeSec: number): void {
   ctx.fillStyle = '#ffffff'
   ctx.fillText(titleText, w * 0.5, h * 0.36)
 
-  // Current matchup's dog keeper peeking up dead-center from bottom edge (head only, angry glare).
-  const featuredKeeper =
-    activeMatchPair.teamB.id === selectedTeamId
-      ? activeMatchPair.teamA
-      : activeMatchPair.teamB
+  const featuredKeeper = activeMatchPair.teamB
   drawKeeperHeadPeek(
     ctx,
     w * 0.5,
@@ -717,43 +1310,59 @@ function drawMenuHeader(timeSec: number): void {
 }
 
 // ---------------------------------------------------------------------------
-// Join Your Team Background Canvas (Dark pitch + faint goal + sparkles)
+// Team Picker Background Canvas (Blurred pitch backdrop)
 // ---------------------------------------------------------------------------
-function resizeJoinCanvas(): void {
-  const rect = joinBgCanvas.getBoundingClientRect()
+function resizePickerCanvas(): void {
+  const rect = pickerBgCanvas.getBoundingClientRect()
   if (rect.width <= 0 || rect.height <= 0) return
   const dpr = Math.min(window.devicePixelRatio || 1, 2)
-  joinBgCanvas.width = Math.round(rect.width * dpr)
-  joinBgCanvas.height = Math.round(rect.height * dpr)
+  pickerBgCanvas.width = Math.round(rect.width * dpr)
+  pickerBgCanvas.height = Math.round(rect.height * dpr)
 }
 
-function startJoinLoop(): void {
-  if (joinRafId !== null) return
-  resizeJoinCanvas()
+function startPickerLoop(): void {
+  if (pickerRafId !== null) return
+  resizePickerCanvas()
   const render = (now: number) => {
-    drawJoinBackground(now / 1000)
-    joinRafId = requestAnimationFrame(render)
+    drawPickerBackground(now / 1000)
+    pickerRafId = requestAnimationFrame(render)
   }
-  joinRafId = requestAnimationFrame(render)
+  pickerRafId = requestAnimationFrame(render)
 }
 
-function stopJoinLoop(): void {
-  if (joinRafId !== null) {
-    cancelAnimationFrame(joinRafId)
-    joinRafId = null
+function stopPickerLoop(): void {
+  if (pickerRafId !== null) {
+    cancelAnimationFrame(pickerRafId)
+    pickerRafId = null
   }
 }
 
-function drawJoinBackground(timeSec: number): void {
-  const ctx = joinBgCanvas.getContext('2d')
+function scheduleStadiumBackdropRender(): void {
+  if (stadiumBgRafId !== null) return
+  stadiumBgRafId = requestAnimationFrame(() => {
+    stadiumBgRafId = null
+    if (!engine || window.innerWidth < 450) return
+    const rect = stageFrameEl.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return
+    engine.renderContinuousStadiumBackdrop(stadiumBgCanvas, {
+      left: rect.left + stageFrameEl.clientLeft,
+      top: rect.top + stageFrameEl.clientTop,
+      width: stageFrameEl.clientWidth,
+      height: stageFrameEl.clientHeight,
+    })
+  })
+}
+
+function drawPickerBackground(timeSec: number): void {
+  const ctx = pickerBgCanvas.getContext('2d')
   if (!ctx) return
   const dpr = Math.min(window.devicePixelRatio || 1, 2)
-  const w = joinBgCanvas.width / dpr
-  const h = joinBgCanvas.height / dpr
+  const w = pickerBgCanvas.width / dpr
+  const h = pickerBgCanvas.height / dpr
   if (w <= 0 || h <= 0) return
 
   if (engine) {
-    engine.renderBlurredShootingBackdrop(joinBgCanvas, timeSec)
+    engine.renderBlurredShootingBackdrop(pickerBgCanvas, timeSec)
   } else {
     ctx.save()
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
@@ -761,32 +1370,6 @@ function drawJoinBackground(timeSec: number): void {
     ctx.fillRect(0, 0, w, h)
     ctx.restore()
   }
-
-  ctx.save()
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-
-  // Yellow 4-point sparkle stars twinkling crisply over the blurred shooting pitch!
-  if (joinSparkleAnchor) {
-    const offsets = [
-      {dx: -78, dy: -66, s: 12, p: 0},
-      {dx: 80, dy: -60, s: 14, p: 1.1},
-      {dx: -84, dy: 58, s: 11, p: 2.2},
-      {dx: 78, dy: 64, s: 13, p: 3.1},
-      {dx: 0, dy: -88, s: 10, p: 4.0},
-    ]
-    for (const o of offsets) {
-      const pulse = 0.4 + 0.6 * Math.abs(Math.sin(timeSec * 8 + o.p))
-      drawFourPointSparkle(
-        ctx,
-        joinSparkleAnchor.x + o.dx,
-        joinSparkleAnchor.y + o.dy,
-        o.s * pulse,
-        '#ffc83d',
-      )
-    }
-  }
-
-  ctx.restore()
 }
 
 void init()

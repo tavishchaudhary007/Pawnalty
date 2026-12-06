@@ -1,13 +1,24 @@
 const MUTE_STORAGE_KEY = 'pawnalty-muted'
+const OPENING_PENDING_KEY = 'pawnalty-opening-pending'
+const OPENING_SOUND_URL = 'opening-sound.mp3'
+const CROWD_AMBIENCE_URL = 'crowd-ambience.mp3'
+const GOAL_CHEER_URL = 'goal-cheer.mp3'
 
 /**
- * Original Web Audio synthesizer for Pawnalty:
- * whistle, kick thud, net swish, crowd cheer & "ohh", barks,
- * laughing taunt bark, and crying whimpers/sniffles.
+ * Sound effects & stadium crowd audio controller for Pawnalty:
+ * recorded CC0 stadium crowd ambience + goal cheer, opening screen audio,
+ * whistle, kick thud, net swish, crowd "ohh", barks, symbol pops, and whimpers.
  */
 export class SoundEffects {
   private ctx: AudioContext | null = null
   private muted: boolean
+  private openingAudio: HTMLAudioElement | null = null
+  private openingPlayed = false
+  private ambientWanted = false
+  private ambientBuffer: AudioBuffer | null = null
+  private goalCheerBuffer: AudioBuffer | null = null
+  private crowdAssetsPromise: Promise<void> | null = null
+  private ambientNode: AudioBufferSourceNode | null = null
 
   constructor() {
     this.muted = readSavedMuteState()
@@ -17,8 +28,16 @@ export class SoundEffects {
     return this.muted
   }
 
+  hasPlayedOpening(): boolean {
+    return this.openingPlayed
+  }
+
   setMuted(muted: boolean): void {
     this.muted = muted
+    if (muted) {
+      this.stopOpeningScreen()
+      this.stopAmbientCrowd()
+    }
     try {
       window.localStorage.setItem(MUTE_STORAGE_KEY, muted ? '1' : '0')
     } catch {
@@ -29,8 +48,146 @@ export class SoundEffects {
   unlock(): void {
     if (this.muted) return
     const ctx = this.ensureContext()
-    if (ctx && ctx.state === 'suspended') {
-      void ctx.resume()
+    if (!ctx) return
+    if (ctx.state === 'suspended') {
+      void ctx.resume().then(() => {
+        if (this.ambientWanted && !this.muted) {
+          this.startAmbientCrowd()
+        }
+      })
+      return
+    }
+    if (this.ambientWanted) {
+      this.startAmbientCrowd()
+    }
+  }
+
+  /** Enables a continuous gap-free ambient stadium crowd bed during gameplay/menu. */
+  enableConstantCrowd(): void {
+    this.ambientWanted = true
+    if (!this.muted) {
+      this.startAmbientCrowd()
+    }
+  }
+
+  startAmbientCrowd(): void {
+    if (this.muted || this.ambientNode) return
+    const ctx = this.ensureContext()
+    if (!ctx) return
+    if (ctx.state === 'suspended') {
+      void ctx.resume().then(() => {
+        if (this.ambientWanted && !this.muted) {
+          this.startAmbientCrowd()
+        }
+      })
+      return
+    }
+
+    if (!this.ambientBuffer) {
+      void this.preloadCrowdAssets(ctx).then(() => {
+        if (this.ambientWanted && !this.muted && !this.ambientNode) {
+          this.startAmbientCrowd()
+        }
+      })
+      return
+    }
+
+    const source = ctx.createBufferSource()
+    source.buffer = this.ambientBuffer
+    source.loop = true
+
+    const lp = ctx.createBiquadFilter()
+    lp.type = 'lowpass'
+    lp.frequency.value = 1650
+
+    const gain = ctx.createGain()
+    const now = ctx.currentTime
+    gain.gain.setValueAtTime(0.001, now)
+    gain.gain.linearRampToValueAtTime(0.22, now + 0.45)
+
+    source.connect(lp)
+    lp.connect(gain)
+    gain.connect(ctx.destination)
+    source.onended = () => {
+      if (this.ambientNode === source) {
+        this.ambientNode = null
+      }
+    }
+    source.start(now)
+    this.ambientNode = source
+  }
+
+  stopAmbientCrowd(): void {
+    const node = this.ambientNode
+    this.ambientNode = null
+    if (!node) return
+    try {
+      node.stop()
+      node.disconnect()
+    } catch {
+      // Ignore already-stopped source nodes.
+    }
+  }
+
+  /** Plays the reference Pawnalty opening screen audio clip when unmuted. */
+  async playOpeningScreen(restart = false, loop = true): Promise<boolean> {
+    if (this.muted || typeof Audio === 'undefined') {
+      this.stopOpeningScreen()
+      return false
+    }
+    if (
+      !restart &&
+      this.openingPlayed &&
+      this.openingAudio &&
+      !this.openingAudio.paused
+    ) {
+      this.openingAudio.loop = loop
+      return true
+    }
+
+    try {
+      if (!this.openingAudio) {
+        this.openingAudio = new Audio(OPENING_SOUND_URL)
+        this.openingAudio.preload = 'auto'
+      }
+      this.openingAudio.loop = loop
+      if (restart || this.openingAudio.ended) {
+        this.openingAudio.currentTime = 0
+      }
+      await this.openingAudio.play()
+      this.openingPlayed = true
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /** Stops any currently playing opening screen audio clip. */
+  stopOpeningScreen(): void {
+    if (!this.openingAudio) return
+    this.openingAudio.pause()
+    this.openingAudio.currentTime = 0
+  }
+
+  setPendingOpeningFlag(pending: boolean): void {
+    try {
+      if (pending) {
+        window.sessionStorage.setItem(OPENING_PENDING_KEY, '1')
+      } else {
+        window.sessionStorage.removeItem(OPENING_PENDING_KEY)
+      }
+    } catch {
+      // Ignore storage restrictions in embedded webviews.
+    }
+  }
+
+  consumePendingOpeningFlag(): boolean {
+    try {
+      const pending = window.sessionStorage.getItem(OPENING_PENDING_KEY) === '1'
+      window.sessionStorage.removeItem(OPENING_PENDING_KEY)
+      return pending
+    } catch {
+      return false
     }
   }
 
@@ -119,38 +276,36 @@ export class SoundEffects {
     noise.start(now)
   }
 
-  /** Stadium crowd roar + bright goal chime. */
+  /** Real CC0 stadium crowd cheer + bright goal chime. */
   playGoalCheer(isNewBest: boolean): void {
     if (this.muted) return
     const ctx = this.ensureContext()
     if (!ctx) return
+    if (ctx.state === 'suspended') void ctx.resume()
 
     this.playNetSwish()
 
     const now = ctx.currentTime
-    const duration = 0.85
-    const noise = ctx.createBufferSource()
-    noise.buffer = createNoiseBuffer(ctx, duration)
-
-    const filter = ctx.createBiquadFilter()
-    filter.type = 'bandpass'
-    filter.frequency.setValueAtTime(620, now)
-    filter.frequency.exponentialRampToValueAtTime(1400, now + 0.25)
-    filter.Q.value = 0.85
-
-    const crowdGain = ctx.createGain()
-    crowdGain.gain.setValueAtTime(0.01, now)
-    crowdGain.gain.linearRampToValueAtTime(0.24, now + 0.11)
-    crowdGain.gain.exponentialRampToValueAtTime(0.001, now + duration)
-
-    noise.connect(filter)
-    filter.connect(crowdGain)
-    crowdGain.connect(ctx.destination)
-    noise.start(now)
+    if (this.goalCheerBuffer) {
+      const cheerSrc = ctx.createBufferSource()
+      cheerSrc.buffer = this.goalCheerBuffer
+      const cheerGain = ctx.createGain()
+      cheerGain.gain.setValueAtTime(0.001, now)
+      cheerGain.gain.linearRampToValueAtTime(0.58, now + 0.08)
+      cheerGain.gain.exponentialRampToValueAtTime(
+        0.001,
+        now + this.goalCheerBuffer.duration,
+      )
+      cheerSrc.connect(cheerGain)
+      cheerGain.connect(ctx.destination)
+      cheerSrc.start(now)
+    } else {
+      void this.preloadCrowdAssets(ctx)
+    }
 
     const notes = isNewBest
       ? [523.25, 659.25, 783.99, 1046.5]
-      : [523.25, 659.25]
+      : [523.25, 659.25, 783.99]
     notes.forEach((freq, idx) => {
       const osc = ctx.createOscillator()
       const gain = ctx.createGain()
@@ -158,11 +313,11 @@ export class SoundEffects {
       osc.type = 'sine'
       osc.frequency.setValueAtTime(freq, start)
       gain.gain.setValueAtTime(0.11, start)
-      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.22)
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.24)
       osc.connect(gain)
       gain.connect(ctx.destination)
       osc.start(start)
-      osc.stop(start + 0.24)
+      osc.stop(start + 0.26)
     })
   }
 
@@ -293,6 +448,116 @@ export class SoundEffects {
     }
   }
 
+  /** Joyful brassy parade fanfare when reaching 10, 20, 30, 40... goals. */
+  playParadeFanfare(): void {
+    if (this.muted) return
+    const ctx = this.ensureContext()
+    if (!ctx) return
+    if (ctx.state === 'suspended') void ctx.resume()
+
+    const now = ctx.currentTime
+    const notes = [523.25, 659.25, 783.99, 1046.5]
+    notes.forEach((freq, idx) => {
+      const start = now + 0.08 + idx * 0.09
+      const osc = ctx.createOscillator()
+      const gain = ctx.createGain()
+      osc.type = 'triangle'
+      osc.frequency.setValueAtTime(freq, start)
+      gain.gain.setValueAtTime(0.001, start)
+      gain.gain.linearRampToValueAtTime(0.11, start + 0.02)
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.28)
+      osc.connect(gain)
+      gain.connect(ctx.destination)
+      osc.start(start)
+      osc.stop(start + 0.3)
+    })
+  }
+
+  /** Low shudder thud when the keeper hugs and shakes the caught ball. */
+  playCatchShake(): void {
+    if (this.muted) return
+    const ctx = this.ensureContext()
+    if (!ctx) return
+    if (ctx.state === 'suspended') void ctx.resume()
+
+    const now = ctx.currentTime
+    for (const offset of [0, 0.085, 0.17]) {
+      const t = now + offset
+      const osc = ctx.createOscillator()
+      const gain = ctx.createGain()
+      osc.type = 'triangle'
+      osc.frequency.setValueAtTime(145, t)
+      osc.frequency.exponentialRampToValueAtTime(68, t + 0.075)
+      gain.gain.setValueAtTime(0.16, t)
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.08)
+      osc.connect(gain)
+      gain.connect(ctx.destination)
+      osc.start(t)
+      osc.stop(t + 0.085)
+    }
+  }
+
+  /** Crisp pop + ascending bell chime played for each team symbol appearing on net. */
+  playSymbolPop(index: number): void {
+    if (this.muted) return
+    const ctx = this.ensureContext()
+    if (!ctx) return
+    if (ctx.state === 'suspended') void ctx.resume()
+
+    const now = ctx.currentTime
+    const semitones = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21]
+    const step = semitones[index % semitones.length] ?? 0
+    const chimeFreq = 523.25 * 2 ** (step / 12)
+
+    // Short upward pop burst for the symbol shake onset.
+    const popOsc = ctx.createOscillator()
+    const popGain = ctx.createGain()
+    popOsc.type = 'sine'
+    popOsc.frequency.setValueAtTime(260, now)
+    popOsc.frequency.exponentialRampToValueAtTime(560, now + 0.045)
+    popGain.gain.setValueAtTime(0.18, now)
+    popGain.gain.exponentialRampToValueAtTime(0.001, now + 0.06)
+    popOsc.connect(popGain)
+    popGain.connect(ctx.destination)
+    popOsc.start(now)
+    popOsc.stop(now + 0.065)
+
+    // Bright chime + soft harmonic shimmer as it converts into the team crest.
+    for (const [mult, peak, dur] of [
+      [1, 0.16, 0.24],
+      [2, 0.06, 0.17],
+    ] as const) {
+      const osc = ctx.createOscillator()
+      const gain = ctx.createGain()
+      osc.type = mult === 1 ? 'triangle' : 'sine'
+      osc.frequency.setValueAtTime(chimeFreq * mult, now + 0.025)
+      gain.gain.setValueAtTime(0.001, now + 0.025)
+      gain.gain.linearRampToValueAtTime(peak, now + 0.04)
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.025 + dur)
+      osc.connect(gain)
+      gain.connect(ctx.destination)
+      osc.start(now + 0.025)
+      osc.stop(now + 0.03 + dur)
+    }
+  }
+
+  private preloadCrowdAssets(ctx: AudioContext): Promise<void> {
+    if (this.crowdAssetsPromise !== null) return this.crowdAssetsPromise
+    this.crowdAssetsPromise = (async () => {
+      const [ambRaw, cheerRaw] = await Promise.all([
+        decodeAudioUrl(ctx, CROWD_AMBIENCE_URL),
+        decodeAudioUrl(ctx, GOAL_CHEER_URL),
+      ])
+      if (ambRaw) {
+        this.ambientBuffer = makeCircularLoopBuffer(ctx, ambRaw, 0.75, 0.04)
+      }
+      if (cheerRaw) {
+        this.goalCheerBuffer = cheerRaw
+      }
+    })()
+    return this.crowdAssetsPromise
+  }
+
   private ensureContext(): AudioContext | null {
     if (this.ctx) return this.ctx
     const AudioCtx =
@@ -302,6 +567,7 @@ export class SoundEffects {
     if (!AudioCtx) return null
     try {
       this.ctx = new AudioCtx()
+      void this.preloadCrowdAssets(this.ctx)
       return this.ctx
     } catch {
       return null
@@ -348,6 +614,62 @@ function createNoiseBuffer(ctx: AudioContext, seconds: number): AudioBuffer {
     data[i] = Math.random() * 2 - 1
   }
   return buffer
+}
+
+async function decodeAudioUrl(
+  ctx: AudioContext,
+  url: string,
+): Promise<AudioBuffer | null> {
+  if (typeof fetch === 'undefined') return null
+  try {
+    const res = await fetch(url)
+    if (!res.ok) return null
+    const buf = await res.arrayBuffer()
+    return await ctx.decodeAudioData(buf)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Strips MP3 encoder priming padding and crossfades the tail smoothly into the
+ * head using an equal-power sin/cos curve so stadium crowd audio loops seamlessly.
+ */
+function makeCircularLoopBuffer(
+  ctx: AudioContext,
+  decoded: AudioBuffer,
+  overlapSec: number,
+  trimPadSec: number,
+): AudioBuffer {
+  const sr = decoded.sampleRate
+  const padSamples = Math.min(
+    Math.floor(trimPadSec * sr),
+    Math.floor(decoded.length * 0.1),
+  )
+  const usable = decoded.length - padSamples * 2
+  const overlapSamples = Math.min(
+    Math.floor(overlapSec * sr),
+    Math.floor(usable / 3),
+  )
+  const loopSamples = Math.max(1, usable - overlapSamples)
+  const out = ctx.createBuffer(decoded.numberOfChannels, loopSamples, sr)
+
+  for (let ch = 0; ch < decoded.numberOfChannels; ch++) {
+    const src = decoded.getChannelData(ch)
+    const dst = out.getChannelData(ch)
+    for (let i = 0; i < loopSamples; i++) {
+      dst[i] = src[padSamples + i] ?? 0
+    }
+    for (let i = 0; i < overlapSamples; i++) {
+      const t = i / overlapSamples
+      const headGain = Math.sin(t * (Math.PI / 2))
+      const tailGain = Math.cos(t * (Math.PI / 2))
+      const headSample = src[padSamples + i] ?? 0
+      const tailSample = src[padSamples + loopSamples + i] ?? 0
+      dst[i] = headSample * headGain + tailSample * tailGain
+    }
+  }
+  return out
 }
 
 function readSavedMuteState(): boolean {

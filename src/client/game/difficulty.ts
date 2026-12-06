@@ -58,6 +58,17 @@ export function getKeeperDifficulty(goalsScored: number): KeeperDifficulty {
   }
 }
 
+/**
+ * Returns the goalkeeper's horizontal patrol speed (radians/sec) before the shot.
+ * Increases noticeably after each goal scored.
+ */
+export function getKeeperPatrolSpeed(goalsScored: number): number {
+  const safeGoals = Math.max(0, goalsScored)
+  const baseSpeed = 1.65
+  const perGoalIncrement = 0.18
+  return Math.min(5.5, baseSpeed + safeGoals * perGoalIncrement)
+}
+
 export type SwipePoint = {
   x: number
   y: number
@@ -154,14 +165,14 @@ export function analyzeSwipe(rawPoints: readonly SwipePoint[]): ShotInput {
       ? 0
       : clamp((rawHook - Math.sign(rawHook) * 0.08) * 1.35, -1, 1)
 
-  const dtMs = clamp(end.t - start.t, 60, 680)
+  const dtMs = clamp(end.t - start.t, 75, 680)
   const speedPxPerSec = (pathLen / dtMs) * 1000
-  const speedNorm = clamp((speedPxPerSec - 240) / 1180, 0, 1.35)
-  const distNorm = clamp((pathLen - 40) / 240, 0, 1.15)
+  const speedNorm = clamp((speedPxPerSec - 380) / 1850, 0, 1.35)
+  const distNorm = clamp((pathLen - 45) / 260, 0, 1.15)
   const power = clamp(
-    0.38 + (speedNorm * 0.78 + distNorm * 0.22) * 0.88,
-    0.38,
-    1.34,
+    0.42 + (speedNorm * 0.72 + distNorm * 0.28) * 0.76,
+    0.42,
+    1.3,
   )
 
   return {valid: true, aimX, power, bend}

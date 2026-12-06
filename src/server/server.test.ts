@@ -8,9 +8,13 @@ import {
   type ErrorRsp,
   type GameInitRsp,
   type LeaderboardRsp,
-  type SelectTeamRsp,
+  normalizeSubredditInput,
+  type PickTeamRsp,
   type ShareScoreRsp,
   type SubmitScoreRsp,
+  TEAM_CHANGE_COOLDOWN_MS,
+  type TeamLookupRsp,
+  type TeamSuggestionsRsp,
 } from '../shared/api.ts'
 import {onReq} from './server.ts'
 
@@ -18,8 +22,9 @@ let server: Server
 let serverURL: string
 let activeContext: Partial<Context> = {}
 
-// In-memory Redis mock state for strings, hashes, and sorted sets.
+// In-memory Redis mock state for strings, TTLs, hashes, and sorted sets.
 const kvStore = new Map<string, string>()
+const ttlStore = new Map<string, number>()
 const hashStore = new Map<string, Map<string, string>>()
 const zsetStore = new Map<string, Map<string, number>>()
 const submittedComments: Array<{id: string; text?: string; runAs?: string}> = []
@@ -28,20 +33,46 @@ const submittedPosts: Array<{
   postData?: Record<string, unknown>
 }> = []
 
+type MockSubredditRecord = {
+  id: `t5_${string}`
+  name: string
+  type: 'public' | 'private' | 'restricted' | 'user'
+  isNsfw?: boolean
+  isQuarantined?: boolean
+  icon?: string
+}
+
+const mockSubreddits = new Map<string, MockSubredditRecord>()
+let subredditLookupCalls = 0
+let flairError: Error | null = null
+const flairCalls: Array<{
+  subredditName: string
+  username: string
+  text?: string
+}> = []
+
 const origRedis = {
   get: redis.get.bind(redis),
   set: redis.set.bind(redis),
+  expire: redis.expire.bind(redis),
   hGet: redis.hGet.bind(redis),
   hMGet: redis.hMGet.bind(redis),
   hSet: redis.hSet.bind(redis),
   hGetAll: redis.hGetAll.bind(redis),
   hIncrBy: redis.hIncrBy.bind(redis),
   zAdd: redis.zAdd.bind(redis),
+  zCard: redis.zCard.bind(redis),
+  zIncrBy: redis.zIncrBy.bind(redis),
+  zRank: redis.zRank.bind(redis),
+  zRem: redis.zRem.bind(redis),
   zScore: redis.zScore.bind(redis),
   zRange: redis.zRange.bind(redis),
 }
 const origSubmitComment = reddit.submitComment.bind(reddit)
 const origSubmitCustomPost = reddit.submitCustomPost.bind(reddit)
+const origGetSubredditInfoByName = reddit.getSubredditInfoByName.bind(reddit)
+const origGetSubredditStyles = reddit.getSubredditStyles.bind(reddit)
+const origSetUserFlair = reddit.setUserFlair.bind(reddit)
 
 function getOrCreateHash(key: string): Map<string, string> {
   let map = hashStore.get(key)
@@ -66,6 +97,9 @@ before(async () => {
   redis.set = async (key, value) => {
     kvStore.set(key, value)
     return 'OK'
+  }
+  redis.expire = async (key, seconds) => {
+    ttlStore.set(key, seconds)
   }
   redis.hGet = async (key, field) => hashStore.get(key)?.get(field)
   redis.hMGet = async (key, fields) => {
@@ -100,13 +134,41 @@ before(async () => {
     }
     return added
   }
+  redis.zIncrBy = async (key, member, value) => {
+    const map = getOrCreateZset(key)
+    const next = (map.get(member) ?? 0) + value
+    map.set(member, next)
+    return next
+  }
+  redis.zRem = async (key, members) => {
+    const map = zsetStore.get(key)
+    if (!map) return 0
+    let removed = 0
+    for (const m of members) {
+      if (map.delete(m)) removed += 1
+    }
+    return removed
+  }
   redis.zScore = async (key, member) => zsetStore.get(key)?.get(member)
+  redis.zCard = async key => zsetStore.get(key)?.size ?? 0
+  redis.zRank = async (key, member) => {
+    const entries = [...(zsetStore.get(key)?.entries() ?? [])].map(
+      ([m, score]) => ({member: m, score}),
+    )
+    entries.sort(
+      (a, b) => a.score - b.score || a.member.localeCompare(b.member),
+    )
+    const idx = entries.findIndex(e => e.member === member)
+    return idx === -1 ? undefined : idx
+  }
   redis.zRange = async (key, start, stop, opts) => {
     const entries = [...(zsetStore.get(key)?.entries() ?? [])].map(
       ([member, score]) => ({member, score}),
     )
     entries.sort((a, b) =>
-      opts?.reverse ? b.score - a.score : a.score - b.score,
+      opts?.reverse
+        ? b.score - a.score || b.member.localeCompare(a.member)
+        : a.score - b.score || a.member.localeCompare(b.member),
     )
     const s = typeof start === 'number' ? start : 0
     const e = typeof stop === 'number' ? stop : entries.length - 1
@@ -135,6 +197,38 @@ before(async () => {
     } as unknown as Awaited<ReturnType<typeof reddit.submitCustomPost>>
   }) as typeof reddit.submitCustomPost
 
+  reddit.getSubredditInfoByName = (async (name: string) => {
+    subredditLookupCalls += 1
+    const rec = mockSubreddits.get(name.toLowerCase())
+    if (!rec) {
+      throw new Error('subreddit info not found')
+    }
+    return {
+      id: rec.id,
+      name: rec.name,
+      type: rec.type,
+      isNsfw: rec.isNsfw ?? false,
+      isQuarantined: rec.isQuarantined ?? false,
+    }
+  }) as typeof reddit.getSubredditInfoByName
+
+  reddit.getSubredditStyles = (async id => {
+    const rec = [...mockSubreddits.values()].find(s => s.id === id)
+    if (!rec?.icon) {
+      throw new Error('subreddit styles not found')
+    }
+    return {icon: rec.icon}
+  }) as typeof reddit.getSubredditStyles
+
+  reddit.setUserFlair = (async opts => {
+    if (flairError) throw flairError
+    flairCalls.push({
+      subredditName: opts.subredditName,
+      username: opts.username,
+      ...(opts.text !== undefined ? {text: opts.text} : {}),
+    })
+  }) as typeof reddit.setUserFlair
+
   server = createServer(async (req, rsp) => {
     await runWithContext(activeContext as Context, () => onReq(req, rsp))
   })
@@ -149,6 +243,9 @@ after(async () => {
   Object.assign(redis, origRedis)
   reddit.submitComment = origSubmitComment
   reddit.submitCustomPost = origSubmitCustomPost
+  reddit.getSubredditInfoByName = origGetSubredditInfoByName
+  reddit.getSubredditStyles = origGetSubredditStyles
+  reddit.setUserFlair = origSetUserFlair
   if (!server.listening) return
   await new Promise<void>((resolve, reject) => {
     server.close(err => (err ? reject(err) : resolve()))
@@ -157,10 +254,56 @@ after(async () => {
 
 beforeEach(() => {
   kvStore.clear()
+  ttlStore.clear()
   hashStore.clear()
   zsetStore.clear()
   submittedComments.length = 0
   submittedPosts.length = 0
+  flairCalls.length = 0
+  flairError = null
+  subredditLookupCalls = 0
+  mockSubreddits.clear()
+
+  mockSubreddits.set('cricket', {
+    id: 't5_cricket',
+    name: 'Cricket',
+    type: 'public',
+    icon: 'https://styles.redditmedia.com/cricket.png',
+  })
+  mockSubreddits.set('soccer', {
+    id: 't5_soccer',
+    name: 'soccer',
+    type: 'public',
+    icon: 'https://styles.redditmedia.com/soccer.png',
+  })
+  mockSubreddits.set('memes', {
+    id: 't5_memes',
+    name: 'memes',
+    type: 'public',
+  })
+  mockSubreddits.set('gaming', {
+    id: 't5_gaming',
+    name: 'gaming',
+    type: 'public',
+  })
+  mockSubreddits.set('nsfwsub', {
+    id: 't5_nsfw',
+    name: 'nsfwsub',
+    type: 'public',
+    isNsfw: true,
+  })
+  mockSubreddits.set('privatesub', {
+    id: 't5_priv',
+    name: 'privatesub',
+    type: 'private',
+  })
+  mockSubreddits.set('quarantinedsub', {
+    id: 't5_quar',
+    name: 'quarantinedsub',
+    type: 'public',
+    isQuarantined: true,
+  })
+
   activeContext = {
     appName: 'pawnalty',
     postId: 't3_match1',
@@ -170,51 +313,214 @@ beforeEach(() => {
   }
 })
 
-test('init returns 4 default teams and empty leaderboard', async () => {
+test('normalizeSubredditInput accepts cricket, r/cricket, and /r/cricket', () => {
+  assert.equal(normalizeSubredditInput('cricket'), 'cricket')
+  assert.equal(normalizeSubredditInput('r/Cricket'), 'cricket')
+  assert.equal(normalizeSubredditInput('/r/Cricket/'), 'cricket')
+  assert.equal(normalizeSubredditInput('  /R/AskReddit  '), 'askreddit')
+  assert.equal(normalizeSubredditInput('bad sub!'), null)
+  assert.equal(normalizeSubredditInput('a'), null)
+})
+
+test('init returns null pickedTeam and only existing teams in empty standings', async () => {
   const rsp = await fetch(`${serverURL}/${Endpoint.Init}`)
   assert.equal(rsp.status, 200)
   const body = (await rsp.json()) as GameInitRsp
-  assert.equal(body.teams.length, 4)
-  assert.equal(body.teams[0]?.name, 'r/memes')
+  assert.deepEqual(body.teams, [])
   assert.deepEqual(body.players, [])
+  assert.deepEqual(body.totalGoalsPlayers, [])
+  assert.deepEqual(body.dailyPlayers, [])
   assert.deepEqual(body.user, {
     username: 'alice',
     selectedTeamId: null,
+    pickedTeam: null,
+    nextChangeAtMs: null,
     best: 0,
     totalGoals: 0,
+    rank: null,
+    totalGoalsRank: null,
+    dailyBest: 0,
+    dailyRank: null,
   })
-  assert.equal(typeof body.updatedAtMs, 'number')
 })
 
-test('team selection persists per user in Redis and rejects invalid teams', async () => {
-  const bad = await fetch(`${serverURL}/${Endpoint.SelectTeam}`, {
+test('subreddit lookup normalizes input, caches for 24h, and rejects ineligible subs', async () => {
+  const ok1 = await fetch(
+    `${serverURL}/${Endpoint.LookupTeam}?name=${encodeURIComponent('/r/cricket')}`,
+  )
+  assert.equal(ok1.status, 200)
+  const ok1Body = (await ok1.json()) as TeamLookupRsp
+  assert.equal(ok1Body.valid, true)
+  if (ok1Body.valid) {
+    assert.equal(ok1Body.team.slug, 'cricket')
+    assert.equal(ok1Body.team.name, 'r/Cricket')
+    assert.equal(
+      ok1Body.team.iconUrl,
+      'https://styles.redditmedia.com/cricket.png',
+    )
+  }
+  assert.equal(subredditLookupCalls, 1)
+  assert.equal(ttlStore.get('sub:cache:cricket'), 86400)
+
+  // Second lookup for "r/cricket" hits Redis cache instead of Reddit API.
+  const ok2 = await fetch(
+    `${serverURL}/${Endpoint.LookupTeam}?name=${encodeURIComponent('r/cricket')}`,
+  )
+  assert.equal(ok2.status, 200)
+  const ok2Body = (await ok2.json()) as TeamLookupRsp
+  assert.equal(ok2Body.valid, true)
+  assert.equal(subredditLookupCalls, 1)
+
+  // Missing, NSFW, private, and quarantined subreddits are rejected cleanly.
+  for (const badName of [
+    'doesnotexist',
+    'nsfwsub',
+    'privatesub',
+    'quarantinedsub',
+  ]) {
+    const bad = await fetch(
+      `${serverURL}/${Endpoint.LookupTeam}?name=${encodeURIComponent(badName)}`,
+    )
+    assert.equal(bad.status, 200)
+    const badBody = (await bad.json()) as TeamLookupRsp
+    assert.equal(badBody.valid, false)
+    if (!badBody.valid) {
+      assert.equal(badBody.reason, "Can't use that one")
+    }
+  }
+})
+
+test('picking a team saves by userId, increments member count, sets flair silently, and ranks suggestions', async () => {
+  // Simulate a flair permission error; team pick must still succeed!
+  flairError = new Error('Forbidden: missing flair permissions')
+
+  const pickRsp = await fetch(`${serverURL}/${Endpoint.PickTeam}`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({team: 'nonexistent'}),
+    body: JSON.stringify({subreddit: '/r/cricket'}),
   })
-  assert.equal(bad.status, 400)
+  assert.equal(pickRsp.status, 200)
+  const pickBody = (await pickRsp.json()) as PickTeamRsp
+  assert.equal(pickBody.pickedTeam.slug, 'cricket')
+  assert.equal(pickBody.pickedTeam.name, 'r/Cricket')
+  assert.ok(kvStore.has('user:t2_alice:team'))
 
-  const ok = await fetch(`${serverURL}/${Endpoint.SelectTeam}`, {
+  // Second user also picks r/cricket, third user picks r/soccer.
+  activeContext = {
+    appName: 'pawnalty',
+    postId: 't3_match1',
+    subredditName: 'pawnalty_test',
+    userId: 't2_bob',
+    username: 'bob',
+  }
+  flairError = null
+  const bobPick = await fetch(`${serverURL}/${Endpoint.PickTeam}`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({team: 'teal'}),
+    body: JSON.stringify({subreddit: 'cricket'}),
   })
-  assert.equal(ok.status, 200)
-  const selectRsp = (await ok.json()) as SelectTeamRsp
-  assert.equal(selectRsp.selectedTeamId, 'teal')
+  assert.equal(bobPick.status, 200)
+  assert.equal(flairCalls.length, 1)
+  assert.equal(flairCalls[0]?.text, 'r/Cricket')
 
-  const init = (await (
-    await fetch(`${serverURL}/${Endpoint.Init}`)
-  ).json()) as GameInitRsp
-  assert.equal(init.user.selectedTeamId, 'teal')
+  activeContext = {
+    appName: 'pawnalty',
+    postId: 't3_match1',
+    subredditName: 'pawnalty_test',
+    userId: 't2_carol',
+    username: 'carol',
+  }
+  await fetch(`${serverURL}/${Endpoint.PickTeam}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({subreddit: 'r/soccer'}),
+  })
+
+  const sugRsp = await fetch(`${serverURL}/${Endpoint.TeamSuggestions}`)
+  assert.equal(sugRsp.status, 200)
+  const sugBody = (await sugRsp.json()) as TeamSuggestionsRsp
+  assert.equal(sugBody.suggestions[0]?.slug, 'cricket')
+  assert.equal(sugBody.suggestions[0]?.members, 2)
+  assert.equal(sugBody.suggestions[1]?.slug, 'soccer')
+  assert.equal(sugBody.suggestions[1]?.members, 1)
+  // Preset teams still follow popular picked teams.
+  assert.ok(sugBody.suggestions.some(s => s.slug === 'memes' && s.isPreset))
+})
+
+test('team change enforces 24h cooldown and keeps previously scored goals on the old team', async () => {
+  await fetch(`${serverURL}/${Endpoint.PickTeam}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({subreddit: 'cricket'}),
+  })
+
+  // Score 12 goals for r/cricket.
+  const score1 = await fetch(`${serverURL}/${Endpoint.Score}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({team: 'cricket', streak: 12}),
+  })
+  assert.equal(score1.status, 200)
+
+  // Immediate change within 24h is blocked with 429 + nextChangeAtMs.
+  const tooSoon = await fetch(`${serverURL}/${Endpoint.PickTeam}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({subreddit: 'soccer'}),
+  })
+  assert.equal(tooSoon.status, 429)
+  const errBody = (await tooSoon.json()) as ErrorRsp
+  assert.equal(typeof errBody.nextChangeAtMs, 'number')
+
+  // Simulate >24h elapsed by winding back chosenAtMs in Redis.
+  const storedRaw = kvStore.get('user:t2_alice:team')
+  assert.ok(storedRaw)
+  const stored = JSON.parse(storedRaw) as {chosenAtMs: number}
+  stored.chosenAtMs -= TEAM_CHANGE_COOLDOWN_MS + 1000
+  kvStore.set('user:t2_alice:team', JSON.stringify(stored))
+
+  const changed = await fetch(`${serverURL}/${Endpoint.PickTeam}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({subreddit: 'soccer'}),
+  })
+  assert.equal(changed.status, 200)
+
+  // Score 7 goals for r/soccer; r/cricket must keep its 12 goals.
+  const score2 = await fetch(`${serverURL}/${Endpoint.Score}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({team: 'soccer', streak: 7}),
+  })
+  assert.equal(score2.status, 200)
+  const score2Body = (await score2.json()) as SubmitScoreRsp
+  const cricketStanding = score2Body.teams.find(t => t.id === 'cricket')
+  const soccerStanding = score2Body.teams.find(t => t.id === 'soccer')
+  assert.equal(cricketStanding?.goals, 12)
+  assert.equal(soccerStanding?.goals, 7)
+
+  // Old team member count decremented when Alice switched.
+  const sugRsp = await fetch(`${serverURL}/${Endpoint.TeamSuggestions}`)
+  const sugBody = (await sugRsp.json()) as TeamSuggestionsRsp
+  assert.equal(sugBody.suggestions.find(s => s.slug === 'soccer')?.members, 1)
+  assert.equal(
+    sugBody.suggestions.find(s => s.slug === 'cricket')?.members ?? 0,
+    0,
+  )
 })
 
 test('POST /api/score validates positive integer streak under 500', async () => {
+  await fetch(`${serverURL}/${Endpoint.PickTeam}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({subreddit: 'memes'}),
+  })
+
   for (const invalidStreak of [0, -1, 500, 501, 3.5, '14', null]) {
     const rsp = await fetch(`${serverURL}/${Endpoint.Score}`, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({team: 'red', streak: invalidStreak}),
+      body: JSON.stringify({team: 'memes', streak: invalidStreak}),
     })
     assert.equal(rsp.status, 400)
     const body = (await rsp.json()) as ErrorRsp
@@ -223,11 +529,20 @@ test('POST /api/score validates positive integer streak under 500', async () => 
 })
 
 test('POST /api/score ignores client username, accumulates team goals, and keeps best', async () => {
-  // Attempt to spoof another username in the request payload.
+  await fetch(`${serverURL}/${Endpoint.PickTeam}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({subreddit: 'memes'}),
+  })
+
   const first = await fetch(`${serverURL}/${Endpoint.Score}`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({team: 'red', streak: 14, username: 'spoofed_user'}),
+    body: JSON.stringify({
+      team: 'memes',
+      streak: 14,
+      username: 'spoofed_user',
+    }),
   })
   assert.equal(first.status, 200)
   const firstRsp = (await first.json()) as SubmitScoreRsp
@@ -236,11 +551,10 @@ test('POST /api/score ignores client username, accumulates team goals, and keeps
   assert.equal(firstRsp.teamTotal, 14)
   assert.equal(firstRsp.players[0]?.username, 'alice')
 
-  // Second lower streak still adds to team total, does not lower personal best.
   const second = await fetch(`${serverURL}/${Endpoint.Score}`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({team: 'red', streak: 8}),
+    body: JSON.stringify({team: 'memes', streak: 8}),
   })
   assert.equal(second.status, 200)
   const secondRsp = (await second.json()) as SubmitScoreRsp
@@ -250,23 +564,36 @@ test('POST /api/score ignores client username, accumulates team goals, and keeps
   assert.equal(secondRsp.teamTotal, 22)
 })
 
-test('POST /api/score requires authenticated Reddit context', async () => {
+test('logged-out users skip picker on init and get 401 on pick or score', async () => {
   activeContext = {
     appName: 'pawnalty',
     postId: 't3_match1',
     subredditName: 'pawnalty_test',
   }
 
-  const rsp = await fetch(`${serverURL}/${Endpoint.Score}`, {
+  const initRsp = await fetch(`${serverURL}/${Endpoint.Init}`)
+  assert.equal(initRsp.status, 200)
+  const initBody = (await initRsp.json()) as GameInitRsp
+  assert.equal(initBody.user.username, null)
+  assert.equal(initBody.user.pickedTeam, null)
+
+  const pickRsp = await fetch(`${serverURL}/${Endpoint.PickTeam}`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({team: 'red', streak: 5}),
+    body: JSON.stringify({subreddit: 'cricket'}),
   })
-  assert.equal(rsp.status, 401)
+  assert.equal(pickRsp.status, 401)
+
+  const scoreRsp = await fetch(`${serverURL}/${Endpoint.Score}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({team: 'memes', streak: 5}),
+  })
+  assert.equal(scoreRsp.status, 401)
 })
 
-test('GET /api/leaderboard returns team totals and caps personal bests at top 10', async () => {
-  for (let i = 1; i <= 12; i++) {
+test('GET /api/leaderboard returns only active teams, 2-part results (max & total), and today top 10 with rank', async () => {
+  for (let i = 1; i <= 23; i++) {
     activeContext = {
       appName: 'pawnalty',
       postId: 't3_match1',
@@ -274,7 +601,12 @@ test('GET /api/leaderboard returns team totals and caps personal bests at top 10
       userId: `t2_p${i}`,
       username: `player${i}`,
     }
-    const team = i % 2 === 0 ? 'yellow' : 'indigo'
+    const team = i % 2 === 0 ? 'cricket' : 'soccer'
+    await fetch(`${serverURL}/${Endpoint.PickTeam}`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({subreddit: team}),
+    })
     await fetch(`${serverURL}/${Endpoint.Score}`, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
@@ -282,64 +614,80 @@ test('GET /api/leaderboard returns team totals and caps personal bests at top 10
     })
   }
 
+  // Player 1 plays 3 more matches of 20 goals so their totalGoals (62) exceeds player23 (46),
+  // while player23 remains #1 on Maximum goals (46 vs 20).
+  activeContext = {
+    appName: 'pawnalty',
+    postId: 't3_match1',
+    subredditName: 'pawnalty_test',
+    userId: 't2_p1',
+    username: 'player1',
+  }
+  for (let r = 0; r < 3; r++) {
+    await fetch(`${serverURL}/${Endpoint.Score}`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({team: 'soccer', streak: 20}),
+    })
+  }
+
+  // Request leaderboard as player2 (ranked #23 out of 23).
+  activeContext = {
+    appName: 'pawnalty',
+    postId: 't3_match1',
+    subredditName: 'pawnalty_test',
+    userId: 't2_p2',
+    username: 'player2',
+  }
+
   const rsp = await fetch(`${serverURL}/${Endpoint.Leaderboard}`)
   assert.equal(rsp.status, 200)
   const board = (await rsp.json()) as LeaderboardRsp
-  assert.equal(board.players.length, 10)
-  assert.equal(board.players[0]?.username, 'player12')
-  assert.equal(board.players[0]?.best, 24)
-  assert.equal(board.players[9]?.username, 'player3')
-  assert.equal(board.players[9]?.best, 6)
 
-  const yellow = board.teams.find(t => t.id === 'yellow')
-  const indigo = board.teams.find(t => t.id === 'indigo')
-  assert.equal(yellow?.goals, 4 + 8 + 12 + 16 + 20 + 24)
-  assert.equal(indigo?.goals, 2 + 6 + 10 + 14 + 18 + 22)
+  // Only picked/scored teams appear in standings (no unpicked presets).
+  assert.deepEqual(board.teams.map(t => t.id).sort(), ['cricket', 'soccer'])
+
+  // Maximum goals: top 20, player23 still #1 with 46.
+  assert.equal(board.players.length, 20)
+  assert.equal(board.players[0]?.username, 'player23')
+  assert.equal(board.players[0]?.best, 46)
+  assert.equal(board.user.rank, 23)
+
+  // Total goals: top 20, player1 is #1 with 62 (2 + 20*3).
+  assert.equal(board.totalGoalsPlayers.length, 20)
+  assert.equal(board.totalGoalsPlayers[0]?.username, 'player1')
+  assert.equal(board.totalGoalsPlayers[0]?.best, 62)
+  assert.equal(board.user.totalGoalsRank, 23)
+
+  // Today's top players: capped at top 10, player2's dailyRank is still returned (#23).
+  assert.equal(board.dailyPlayers.length, 10)
+  assert.equal(board.dailyPlayers[0]?.username, 'player23')
+  assert.equal(board.dailyPlayers[0]?.best, 46)
+  assert.equal(board.user.dailyBest, 4)
+  assert.equal(board.user.dailyRank, 23)
+
+  const cricket = board.teams.find(t => t.id === 'cricket')
+  const soccer = board.teams.find(t => t.id === 'soccer')
+  assert.equal(cricket?.goals, 132 * 2)
+  assert.equal(soccer?.goals, 144 * 2 + 60)
 })
 
-test('POST /api/share posts formatted challenge comment as USER', async () => {
+test('POST /api/share posts formatted challenge comment as USER for picked team', async () => {
+  await fetch(`${serverURL}/${Endpoint.PickTeam}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({subreddit: 'cricket'}),
+  })
+
   const rsp = await fetch(`${serverURL}/${Endpoint.Share}`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({team: 'red', streak: 14}),
+    body: JSON.stringify({team: 'cricket', streak: 14}),
   })
   assert.equal(rsp.status, 200)
   const body = (await rsp.json()) as ShareScoreRsp
-  assert.equal(body.text, '⚽ 14 in a row for r/memes! Can you beat me?')
+  assert.equal(body.text, '⚽ 14 in a row for r/Cricket! Can you beat me?')
   assert.equal(submittedComments.length, 1)
   assert.equal(submittedComments[0]?.runAs, 'USER')
   assert.equal(submittedComments[0]?.text, body.text)
-})
-
-test('creator form customizes 4 teams on new match post', async () => {
-  const formRsp = await fetch(`${serverURL}/${Endpoint.OnFormCreateMatch}`, {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({
-      title: 'Derby Shootout',
-      team1: 'ArsenalFC',
-      team2: '/r/ChelseaFC',
-      team3: 'r/LiverpoolFC',
-      team4: 'r/MCFC',
-    }),
-  })
-  assert.equal(formRsp.status, 200)
-  assert.equal(submittedPosts.length, 1)
-
-  activeContext = {
-    appName: 'pawnalty',
-    postId: 't3_custom99',
-    subredditName: 'pawnalty_test',
-    postData: submittedPosts[0]?.postData as Context['postData'],
-    userId: 't2_alice',
-    username: 'alice',
-  }
-
-  const init = (await (
-    await fetch(`${serverURL}/${Endpoint.Init}`)
-  ).json()) as GameInitRsp
-  assert.deepEqual(
-    init.teams.map(t => t.name),
-    ['r/ArsenalFC', 'r/ChelseaFC', 'r/LiverpoolFC', 'r/MCFC'],
-  )
 })

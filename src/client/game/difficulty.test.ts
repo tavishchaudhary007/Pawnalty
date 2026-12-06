@@ -4,10 +4,18 @@ import {formatFullGoals, formatShortGoals} from '../../shared/api.ts'
 import {
   analyzeSwipe,
   getKeeperDifficulty,
+  getKeeperPatrolSpeed,
   OVER_BAR_POWER,
 } from './difficulty.ts'
 import {BREED_TRAITS, getMoodForGoals} from './dogs.ts'
-import {getCameraView, getStageLayout, project, STAGE_W} from './engine.ts'
+import {
+  getCameraView,
+  getStageLayout,
+  isShotCaughtByKeeper,
+  project,
+  STAGE_W,
+} from './engine.ts'
+import {getMilestoneAnimalCount} from './parade.ts'
 
 test('keeper difficulty scales across goals 1-10, 11-24, and 25+', () => {
   const tier1Start = getKeeperDifficulty(0)
@@ -72,7 +80,7 @@ test('analyzeSwipe rejects tiny taps and downward drags', () => {
   assert.equal(downward.valid, false)
 })
 
-test('analyzeSwipe maps speed to power and detects over-the-bar blasts', () => {
+test('analyzeSwipe maps speed to power and keeps normal phone flicks under crossbar', () => {
   const controlled = analyzeSwipe([
     {x: 195, y: 550, t: 0},
     {x: 170, y: 470, t: 150},
@@ -81,6 +89,15 @@ test('analyzeSwipe maps speed to power and detects over-the-bar blasts', () => {
   assert.equal(controlled.valid, true)
   assert.ok(controlled.aimX < 0)
   assert.ok(controlled.power <= OVER_BAR_POWER)
+
+  // Fast natural mobile thumb flick (~150px in 105ms) should stay on target under the bar.
+  const phoneFlick = analyzeSwipe([
+    {x: 195, y: 560, t: 0},
+    {x: 175, y: 485, t: 52},
+    {x: 155, y: 415, t: 105},
+  ])
+  assert.equal(phoneFlick.valid, true)
+  assert.ok(phoneFlick.power <= OVER_BAR_POWER)
 
   const blasted = analyzeSwipe([
     {x: 195, y: 550, t: 0},
@@ -140,4 +157,47 @@ test('desktop inline stage layout keeps goalposts edge-to-edge without side marg
   const fR = project(1, 1.0, 0, desktopView)
   assert.ok(fL.x * layout.scale < 10)
   assert.ok(397 - fR.x * layout.scale < 10)
+  assert.ok(desktopView.hoardingHeightPx >= 17)
+  assert.ok(getCameraView().hoardingHeightPx >= 20)
+})
+
+test('keeper patrol speed increases slightly after each goal', () => {
+  const s0 = getKeeperPatrolSpeed(0)
+  const s1 = getKeeperPatrolSpeed(1)
+  const s2 = getKeeperPatrolSpeed(2)
+  const s10 = getKeeperPatrolSpeed(10)
+
+  assert.ok(s1 > s0)
+  assert.ok(s2 > s1)
+  assert.ok(s10 > s2)
+  // Noticeable yet gradual step per goal (~11% of base speed).
+  assert.ok((s1 - s0) / s0 >= 0.08)
+  assert.ok((s1 - s0) / s0 <= 0.15)
+})
+
+test('shots directly at standing keeper are caught while open corners score', () => {
+  // Low, mid, and head-height shots straight at keeper at center are caught.
+  assert.equal(isShotCaughtByKeeper(0, 0.25, 0), true)
+  assert.equal(isShotCaughtByKeeper(0, 0.55, 0), true)
+  assert.equal(isShotCaughtByKeeper(0, 0.78, 0), true)
+  // Shot into outstretched glove is caught.
+  assert.equal(isShotCaughtByKeeper(0.35, 0.34, 0), true)
+
+  // Shots aimed cleanly into open corners away from keeper score.
+  assert.equal(isShotCaughtByKeeper(-0.75, 0.5, 0), false)
+  assert.equal(isShotCaughtByKeeper(0.75, 0.78, 0), false)
+
+  // Also works in compact desktop view.
+  const desktopView = getCameraView(getStageLayout(397, 459).stageH)
+  assert.equal(isShotCaughtByKeeper(0.2, 0.76, 0.2, desktopView), true)
+  assert.equal(isShotCaughtByKeeper(-0.75, 0.76, 0.2, desktopView), false)
+})
+
+test('milestone parades scale animal counts cleanly across 10, 20, 30, 40, 50, 60+ goals', () => {
+  assert.equal(getMilestoneAnimalCount(10), 1)
+  assert.equal(getMilestoneAnimalCount(20), 2)
+  assert.equal(getMilestoneAnimalCount(30), 3)
+  assert.equal(getMilestoneAnimalCount(40), 4)
+  assert.equal(getMilestoneAnimalCount(50), 5)
+  assert.equal(getMilestoneAnimalCount(60), 6)
 })

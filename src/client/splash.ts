@@ -127,12 +127,19 @@ function shouldUseExpandedMode(): boolean {
 
 function openMenu(ev: MouseEvent): void {
   if (shouldUseExpandedMode()) {
+    // Stop inline banner loop before opening the expanded game view on mobile.
+    audio.stopOpeningScreen()
     try {
       requestExpandedMode(ev, 'game')
       return
     } catch {
       // Fall back to inline navigation below.
     }
+  }
+  // If browser autoplay blocked the opening sound before clicking through on desktop,
+  // hand it off cleanly so the first unlocked screen plays it.
+  if (!audio.isMuted() && !audio.hasPlayedOpening()) {
+    audio.setPendingOpeningFlag(true)
   }
   window.location.href = `game.html${window.location.hash}`
 }
@@ -141,16 +148,47 @@ function init(): void {
   updateMuteIcon()
   setCloseIcon()
 
+  void audio.playOpeningScreen(false, true).then(started => {
+    if (started || audio.isMuted()) return
+    const cleanup = () => {
+      window.removeEventListener('pointerdown', playOnFirstGesture, true)
+      window.removeEventListener('keydown', playOnFirstGesture, true)
+    }
+    const playOnFirstGesture = (ev: Event) => {
+      if (muteBtn.contains(ev.target as Node | null)) return
+      if (closeBtn.contains(ev.target as Node | null)) return
+      cleanup()
+      audio.unlock()
+      void audio.playOpeningScreen(false, true)
+    }
+    window.addEventListener('pointerdown', playOnFirstGesture, true)
+    window.addEventListener('keydown', playOnFirstGesture, true)
+  })
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      audio.stopOpeningScreen()
+      return
+    }
+    if (!bannerShell.classList.contains('hidden') && !audio.isMuted()) {
+      void audio.playOpeningScreen(false, true)
+    }
+  })
+
   muteBtn.addEventListener('click', ev => {
     ev.stopPropagation()
     const nextMuted = !audio.isMuted()
     audio.setMuted(nextMuted)
-    if (!nextMuted) audio.unlock()
     updateMuteIcon()
+    if (!nextMuted) {
+      audio.unlock()
+      void audio.playOpeningScreen(true, true)
+    }
   })
 
   closeBtn.addEventListener('click', ev => {
     ev.stopPropagation()
+    audio.stopOpeningScreen()
     bannerShell.classList.add('hidden')
     minimizedEl.classList.remove('hidden')
   })
@@ -505,6 +543,7 @@ function easeOutBack(t: number): number {
 }
 
 window.addEventListener('beforeunload', () => {
+  audio.stopOpeningScreen()
   if (rafId !== null) cancelAnimationFrame(rafId)
 })
 

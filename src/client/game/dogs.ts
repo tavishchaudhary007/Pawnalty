@@ -187,22 +187,22 @@ export function drawDogKeeper(
   const traits = BREED_TRAITS[opts.breed]
   const goalReact = opts.goalReact ?? 0
   const isReacting = opts.pose === 'idle' && goalReact > 0
-  const isAngryBurst =
-    isReacting &&
-    (opts.mood === 'angry' ||
-      opts.mood === 'wailing' ||
-      opts.mood === 'gritted')
+  const isGoalBurst = isReacting
+  const isReadyCrouch = opts.pose === 'idle' && !isGoalBurst
 
   const baseKit = opts.tintIndigo
     ? '#4868c7'
-    : isAngryBurst
-      ? '#ef4444'
+    : isGoalBurst
+      ? '#f44b2b'
       : opts.kitColor
+  const sockStripeColor = isGoalBurst ? '#c83118' : baseKit
   const gloveFill = opts.tintIndigo
     ? '#5b7de0'
-    : baseKit.toLowerCase() === '#f4402c'
-      ? '#ffc83d'
-      : '#f4402c'
+    : isGoalBurst
+      ? '#f44b2b'
+      : baseKit.toLowerCase() === '#f4402c'
+        ? '#ffc83d'
+        : '#f4402c'
   const lw = 2.8
 
   // Multi-beat entrance phase for ending_smug (v5) & ending_strut (v2_2):
@@ -242,17 +242,15 @@ export function drawDogKeeper(
   const tauntWiggle =
     opts.pose === 'taunt' && (opts.tauntElapsed ?? 0) >= 0.45
       ? Math.sin(opts.timeSec * 22) * 0.14
-      : isAngryBurst
-        ? Math.sin(opts.timeSec * 28) * 0.06
-        : 0
+      : 0
 
   const sobBob =
-    opts.pose === 'ending_tears' ? Math.sin(opts.timeSec * 14) * 1.5 : 0
+    opts.pose === 'ending_tears' ? Math.sin(opts.timeSec * 6.5) * 0.9 : 0
+  const goalDipY = isGoalBurst
+    ? Math.sin(Math.min(1, goalReact) * Math.PI) * 2.5
+    : 0
 
-  ctx.translate(
-    isAngryBurst ? Math.sin(opts.timeSec * 36) * 2.5 : 0,
-    -34 + endDropY + sobBob * 0.35,
-  )
+  ctx.translate(0, -34 + endDropY + sobBob * 0.35 + goalDipY)
   ctx.rotate(opts.lean + tauntWiggle)
   ctx.scale(endSquashX, endSquashY)
 
@@ -262,7 +260,11 @@ export function drawDogKeeper(
     ctx.save()
     ctx.translate(opts.diveDir >= 0 ? -15 : 15, 6)
     ctx.rotate((opts.diveDir >= 0 ? -0.9 : 0.9) + tailWag)
-    ctx.fillStyle = opts.tintIndigo ? '#5678db' : traits.furMain
+    ctx.fillStyle = opts.tintIndigo
+      ? '#5678db'
+      : isGoalBurst
+        ? '#f44b2b'
+        : traits.furMain
     ctx.strokeStyle = OUTLINE_NAVY
     ctx.lineWidth = lw
     ctx.beginPath()
@@ -272,7 +274,7 @@ export function drawDogKeeper(
     ctx.restore()
   }
 
-  // Legs, striped socks, and boots.
+  // Legs, striped socks, and boots (wide athletic goalie crouch when idle/reacting).
   const isBlock = opts.pose === 'block'
   const isTears = opts.pose === 'ending_tears'
   const isStrutLanded = opts.pose === 'ending_strut' && posePhase === 'landed'
@@ -280,15 +282,25 @@ export function drawDogKeeper(
 
   const legSpread = isBlock
     ? 23
+    : isReadyCrouch || isGoalBurst
+      ? 15.5
+      : isTears
+        ? 15
+        : isStrutLanded
+          ? 9
+          : isSmugLanded
+            ? 7.5
+            : 12
+  const legLift = isBlock
+    ? -6
     : isTears
-      ? 15
-      : isStrutLanded
-        ? 9
-        : isSmugLanded
-          ? 7.5
-          : 12
-  const legLift = isBlock ? -6 : isTears ? 2 : 0
+      ? 2
+      : isReadyCrouch || isGoalBurst
+        ? -2
+        : 0
   const walkStride = isStrutLanded ? Math.sin(opts.timeSec * 7.5) : 0
+  const idleStep =
+    isReadyCrouch || isGoalBurst ? Math.sin(opts.timeSec * 11) : 0
 
   for (const side of [-1, 1] as const) {
     const lx =
@@ -298,52 +310,82 @@ export function drawDogKeeper(
         : isSmugLanded && side === 1
           ? -2
           : 0)
-    const stepLift = isStrutLanded ? Math.max(0, -side * walkStride * 4) : 0
-    ctx.fillStyle = opts.tintIndigo ? '#8ea8ee' : '#ffffff'
+    const stepLift = isStrutLanded
+      ? Math.max(0, -side * walkStride * 4)
+      : isReadyCrouch || isGoalBurst
+        ? Math.max(0, side * idleStep * 2.4)
+        : 0
+    ctx.fillStyle = opts.tintIndigo
+      ? '#8ea8ee'
+      : isGoalBurst
+        ? '#f44b2b'
+        : '#ffffff'
     ctx.strokeStyle = OUTLINE_NAVY
     ctx.lineWidth = lw
+    ctx.save()
+    ctx.translate(lx, 10 + legLift - stepLift)
+    ctx.rotate(isReadyCrouch || isGoalBurst ? -side * 0.14 : 0)
     ctx.beginPath()
-    ctx.roundRect(lx - 6, 10 + legLift - stepLift, 12, isTears ? 14 : 17, 4)
+    ctx.roundRect(-6, 0, 12, isTears ? 14 : 17, 4)
     ctx.fill()
     ctx.stroke()
 
-    ctx.fillStyle = baseKit
-    ctx.fillRect(lx - 4.5, 14 + legLift - stepLift, 9, 4)
-    ctx.fillRect(lx - 4.5, 20 + legLift - stepLift, 9, 3.5)
+    ctx.fillStyle = sockStripeColor
+    ctx.fillRect(-4.5, 4, 9, 4)
+    ctx.fillRect(-4.5, 10, 9, 3.5)
 
-    ctx.fillStyle = opts.tintIndigo ? '#839ee6' : '#eef2ff'
+    ctx.fillStyle = opts.tintIndigo
+      ? '#839ee6'
+      : isGoalBurst
+        ? '#f44b2b'
+        : '#eef2ff'
     ctx.strokeStyle = OUTLINE_NAVY
     ctx.lineWidth = lw
     ctx.beginPath()
     ctx.ellipse(
-      lx + (isBlock ? side * 4.5 : isSmugLanded ? 3.5 : side * 2.5),
-      (isTears ? 25 : 28) + legLift - stepLift,
-      9.5,
+      isBlock ? side * 4.5 : isSmugLanded ? 3.5 : side * 3.2,
+      isTears ? 15 : 18,
+      9.8,
       5.5,
-      isBlock ? side * 0.2 : 0,
+      isBlock ? side * 0.2 : isReadyCrouch || isGoalBurst ? side * 0.16 : 0,
       0,
       Math.PI * 2,
     )
     ctx.fill()
     ctx.stroke()
+    ctx.restore()
   }
 
   // Shorts.
-  ctx.fillStyle = opts.tintIndigo ? '#8ea8ee' : '#ffffff'
+  ctx.fillStyle = opts.tintIndigo
+    ? '#8ea8ee'
+    : isGoalBurst
+      ? '#d8381c'
+      : '#ffffff'
   ctx.strokeStyle = OUTLINE_NAVY
   ctx.lineWidth = lw
   ctx.beginPath()
-  ctx.roundRect(-18, 4 + (isTears ? 4 : 0), 36, 13, 5)
+  ctx.roundRect(
+    -18,
+    4 + (isTears ? 4 : isReadyCrouch || isGoalBurst ? 1 : 0),
+    36,
+    13,
+    5,
+  )
   ctx.fill()
   ctx.stroke()
 
-  // Chunky jersey torso (low kneel on tears, sunk on block).
+  // Chunky jersey torso (low kneel on tears, sunk on block, athletic ready crouch on idle/goal burst).
   const slumpY =
     (opts.mood === 'crying' && opts.pose === 'idle') || isTears
       ? 9
       : isBlock
         ? 9
-        : 0
+        : isReadyCrouch
+          ? 3
+          : isGoalBurst
+            ? 4.5
+            : 0
 
   ctx.fillStyle = baseKit
   ctx.strokeStyle = OUTLINE_NAVY
@@ -353,8 +395,12 @@ export function drawDogKeeper(
   ctx.fill()
   ctx.stroke()
 
-  // White collar stripe.
-  ctx.fillStyle = opts.tintIndigo ? '#98b2f3' : '#ffffff'
+  // Collar stripe.
+  ctx.fillStyle = opts.tintIndigo
+    ? '#98b2f3'
+    : isGoalBurst
+      ? '#c83118'
+      : '#ffffff'
   ctx.fillRect(-6, -17 + slumpY, 12, 3.5)
 
   drawKeeperArms(
@@ -364,7 +410,7 @@ export function drawDogKeeper(
     baseKit,
     gloveFill,
     posePhase,
-    isReacting,
+    isGoalBurst,
     lw,
   )
 
@@ -394,7 +440,7 @@ export function drawDogKeeper(
     opts.tauntElapsed ?? 0,
     posePhase,
     isReacting,
-    isAngryBurst,
+    isGoalBurst,
     Boolean(opts.tintIndigo),
     lw,
   )
@@ -409,7 +455,7 @@ function drawKeeperArms(
   baseKit: string,
   gloveFill: string,
   posePhase: 'crouch' | 'hop' | 'landed',
-  isReacting: boolean,
+  isGoalBurst: boolean,
   lw: number,
 ): void {
   const {pose, mood, timeSec} = opts
@@ -455,26 +501,25 @@ function drawKeeperArms(
       rightArmAngle = 0.45
       armLength = 23
     }
-  } else if (isReacting) {
-    // Immediate overhead gasp/rage arm throw on conceding a goal (Video #3!).
-    const shake = Math.sin(timeSec * 24) * 0.16
-    leftArmAngle = -2.45 + shake
-    rightArmAngle = 2.45 - shake
-    armLength = 27
+  } else if (isGoalBurst) {
+    // Firm clenched-fist goalie arms swinging smoothly with the patrol stride.
+    const pump = Math.sin(timeSec * 10) * 0.08
+    leftArmAngle = -0.2 + pump
+    rightArmAngle = 0.2 - pump
+    armLength = 22
   } else if (pose === 'idle') {
-    const wave = Math.sin(timeSec * 8) * 0.12
+    const wave = Math.sin(timeSec * 8) * 0.11
     if (mood === 'wailing') {
-      leftArmAngle = -1.45 + Math.sin(timeSec * 18) * 0.2
-      rightArmAngle = 1.45 - Math.sin(timeSec * 18) * 0.2
+      leftArmAngle = 0.45 + Math.sin(timeSec * 7) * 0.1
+      rightArmAngle = -0.45 - Math.sin(timeSec * 7) * 0.1
     } else if (mood === 'crying') {
-      leftArmAngle = 0.55
-      rightArmAngle = -0.55
-    } else if (mood === 'angry' || mood === 'shocked') {
-      leftArmAngle = -1.1 + wave
-      rightArmAngle = 1.1 - wave
+      leftArmAngle = -0.85
+      rightArmAngle = 0.85
     } else {
-      leftArmAngle = -0.82 + wave
-      rightArmAngle = 0.82 - wave
+      // Ready moving goalie stance: wide outstretched arms with forward catch palms.
+      leftArmAngle = -0.16 + wave
+      rightArmAngle = 0.16 - wave
+      armLength = 22
     }
   } else if (pose === 'diving') {
     leftArmAngle = -1.25
@@ -490,8 +535,8 @@ function drawKeeperArms(
     rightArmAngle = 2.65 - bounce
     armLength = 27
   } else if (pose === 'ending_tears') {
-    // Short helpless outstretched trembling arms while sobbing on knees (Video #4!).
-    const tremble = Math.sin(timeSec * 20) * 0.16
+    // Short helpless outstretched trembling arms while sobbing on knees.
+    const tremble = Math.sin(timeSec * 7.5) * 0.08
     leftArmAngle = -1.75 + tremble
     rightArmAngle = 1.75 - tremble
     armLength = 21
@@ -514,33 +559,69 @@ function drawKeeperArms(
     ctx.fill()
     ctx.stroke()
 
-    ctx.fillStyle = opts.tintIndigo ? '#98b2f3' : '#ffffff'
+    ctx.fillStyle = opts.tintIndigo
+      ? '#98b2f3'
+      : isGoalBurst
+        ? '#c83118'
+        : '#ffffff'
     ctx.fillRect(side === -1 ? -armLength * 0.68 : armLength * 0.38, -3.5, 5, 7)
 
     const gx = side === -1 ? -armLength - 4 : armLength + 4
+    ctx.save()
+    ctx.translate(gx, 0)
+    if (pose === 'idle' && !isGoalBurst) {
+      ctx.rotate(-side * 0.55)
+    }
+
     ctx.fillStyle = gloveFill
     ctx.strokeStyle = OUTLINE_NAVY
     ctx.lineWidth = lw
-    ctx.beginPath()
-    ctx.arc(gx, 0, 9.6, 0, Math.PI * 2)
-    ctx.fill()
-    ctx.stroke()
+    if (isGoalBurst) {
+      // Clenched angry shaking fist on goal conceded.
+      ctx.beginPath()
+      ctx.arc(0, 0, 8.8, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.stroke()
 
-    ctx.beginPath()
-    ctx.arc(gx - side * 3.2, -6.2, 4, 0, Math.PI * 2)
-    ctx.fill()
-    ctx.stroke()
+      ctx.beginPath()
+      ctx.ellipse(-side * 3.8, -3.2, 4.2, 3.2, side * 0.3, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.stroke()
 
-    ctx.strokeStyle = OUTLINE_NAVY
-    ctx.lineWidth = 1.6
-    ctx.beginPath()
-    ctx.moveTo(gx + side * 2, -4)
-    ctx.lineTo(gx + side * 6, -4)
-    ctx.moveTo(gx + side * 2, 0)
-    ctx.lineTo(gx + side * 6.5, 0)
-    ctx.moveTo(gx + side * 2, 4)
-    ctx.lineTo(gx + side * 6, 4)
-    ctx.stroke()
+      ctx.strokeStyle = OUTLINE_NAVY
+      ctx.lineWidth = 1.6
+      ctx.beginPath()
+      ctx.moveTo(side * 1.2, -4.5)
+      ctx.lineTo(side * 4.2, -2)
+      ctx.moveTo(side * 1.4, 0)
+      ctx.lineTo(side * 4.6, 1.5)
+      ctx.moveTo(side * 1.2, 4.2)
+      ctx.lineTo(side * 4, 5)
+      ctx.stroke()
+    } else {
+      // Wide open forward-facing goalie mitt with upright thumb & finger creases.
+      ctx.beginPath()
+      ctx.ellipse(0, 0, 10.2, 8.6, 0, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.stroke()
+
+      ctx.beginPath()
+      ctx.arc(-side * 3.4, -7.2, 4.1, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.stroke()
+
+      ctx.strokeStyle = OUTLINE_NAVY
+      ctx.lineWidth = 1.6
+      ctx.beginPath()
+      ctx.moveTo(side * 2, -4.2)
+      ctx.lineTo(side * 7.2, -4.2)
+      ctx.moveTo(side * 2, 0)
+      ctx.lineTo(side * 7.8, 0)
+      ctx.moveTo(side * 2, 4.2)
+      ctx.lineTo(side * 7.2, 4.2)
+      ctx.stroke()
+    }
+    ctx.restore()
 
     ctx.restore()
   }
@@ -567,12 +648,12 @@ function drawDogHead(
   const headFur = tintIndigo
     ? '#5b7de0'
     : isAngryBurst
-      ? '#f46d4c'
+      ? '#ff5c3d'
       : traits.furMain
   const earFur = tintIndigo
     ? '#4261c4'
     : isAngryBurst
-      ? '#d8432b'
+      ? '#df3b1e'
       : traits.furShade
 
   ctx.save()
@@ -593,7 +674,11 @@ function drawDogHead(
   ctx.stroke()
 
   if (breed === 'husky' || breed === 'corgi') {
-    ctx.fillStyle = tintIndigo ? '#98b2f3' : '#ffffff'
+    ctx.fillStyle = tintIndigo
+      ? '#98b2f3'
+      : isAngryBurst
+        ? '#ff8e75'
+        : '#ffffff'
     ctx.beginPath()
     ctx.ellipse(0, 6, 15, 11, 0, 0, Math.PI * 2)
     ctx.fill()
@@ -620,7 +705,11 @@ function drawDogHead(
 
   // Muzzle patch on non-hound breeds.
   if (breed !== 'hound') {
-    ctx.fillStyle = tintIndigo ? '#8ea8ee' : traits.muzzle
+    ctx.fillStyle = tintIndigo
+      ? '#8ea8ee'
+      : isAngryBurst
+        ? '#ff8266'
+        : traits.muzzle
     ctx.strokeStyle = OUTLINE_NAVY
     ctx.lineWidth = 2
     ctx.beginPath()
@@ -797,16 +886,18 @@ function drawDogEyesAndBrows(
       ctx.fill()
     }
 
-    // Thick navy eyebrows.
+    // Thick navy eyebrows (`isAngryBurst` takes priority so goals 1-3 also flare V-brows).
     ctx.strokeStyle = OUTLINE_NAVY
     ctx.lineWidth = 3.2
     ctx.lineCap = 'round'
     ctx.beginPath()
-    if (mood === 'shocked') {
+    if (isAngryBurst) {
+      ctx.moveTo(ex + side * 5.2, ey - 11.5)
+      ctx.lineTo(ex - side * 4.5, ey - 5.8)
+    } else if (mood === 'shocked') {
       ctx.moveTo(ex - 4.5, ey - 10.5)
       ctx.quadraticCurveTo(ex, ey - 14, ex + 4.5, ey - 10.5)
     } else if (
-      isAngryBurst ||
       mood === 'angry' ||
       mood === 'gritted' ||
       pose === 'ending_smug' ||
@@ -814,15 +905,15 @@ function drawDogEyesAndBrows(
       pose === 'block' ||
       mood === 'ready'
     ) {
-      ctx.moveTo(ex - side * 5, ey - 10.5)
-      ctx.lineTo(ex + side * 4.5, ey - 6.8)
+      ctx.moveTo(ex + side * 5, ey - 10.8)
+      ctx.lineTo(ex - side * 4.5, ey - 6.8)
     } else if (
       mood === 'crying' ||
       mood === 'wailing' ||
       pose === 'ending_tears'
     ) {
-      ctx.moveTo(ex - side * 4.5, ey - 7)
-      ctx.lineTo(ex + side * 4.5, ey - 11.5)
+      ctx.moveTo(ex - side * 4.5, ey - 11.5)
+      ctx.lineTo(ex + side * 4.8, ey - 7)
     } else {
       ctx.moveTo(ex - 4.5, ey - 8.5)
       ctx.lineTo(ex + 4.5, ey - 8.5)
@@ -896,21 +987,28 @@ function drawDogMouth(
     return
   }
 
-  if (isReacting && mood !== 'gritted' && mood !== 'frown') {
-    // Immediate open-mouth gasp/shout right when a goal lands (Video #3!).
+  if (isReacting) {
+    // Wide arched screaming bell mouth with dark throat and smooth pulsing pink tongue.
+    const pulse = 1 + Math.sin(timeSec * 10) * 0.04
     ctx.fillStyle = OUTLINE_NAVY
     ctx.beginPath()
-    ctx.ellipse(0, my + 1.5, 8.2, 6.6, 0, 0, Math.PI * 2)
+    ctx.moveTo(0, my - 5)
+    ctx.bezierCurveTo(6.5, my - 5, 10.5, my + 2.5, 9.5 * pulse, my + 8)
+    ctx.quadraticCurveTo(0, my + 10.2 * pulse, -9.5 * pulse, my + 8)
+    ctx.bezierCurveTo(-10.5, my + 2.5, -6.5, my - 5, 0, my - 5)
+    ctx.closePath()
     ctx.fill()
+    ctx.stroke()
+
     ctx.fillStyle = '#fb7185'
     ctx.beginPath()
-    ctx.ellipse(0, my + 4.4, 5.2, 3, 0, 0, Math.PI * 2)
+    ctx.ellipse(0, my + 5.2, 6.2 * pulse, 3.4 * pulse, 0, 0, Math.PI * 2)
     ctx.fill()
     return
   }
 
   if (pose === 'ending_tears') {
-    const wailPulse = 1 + Math.sin(timeSec * 14) * 0.16
+    const wailPulse = 1 + Math.sin(timeSec * 6.5) * 0.09
     ctx.fillStyle = OUTLINE_NAVY
     ctx.beginPath()
     ctx.ellipse(0, my + 1, 8.5, 7.2 * wailPulse, 0, 0, Math.PI * 2)
@@ -973,8 +1071,8 @@ function drawDogMouth(
   }
 
   ctx.beginPath()
-  ctx.moveTo(-6, my)
-  ctx.quadraticCurveTo(0, my + 3.5, 6, my)
+  ctx.moveTo(-8.5, my - 1)
+  ctx.quadraticCurveTo(0, my + 5, 8.5, my - 1)
   ctx.stroke()
 
   if (breed === 'bulldog') {

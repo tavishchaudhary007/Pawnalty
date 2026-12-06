@@ -1,6 +1,30 @@
 /** Maximum allowed streak (exclusive), enforced by server validation. */
 export const MAX_STREAK_EXCLUSIVE = 500
 
+/** Number of players shown on the Results leaderboard. */
+export const TOP_PLAYERS_LIMIT = 20
+
+/** Number of players shown on Today's Top Players side panel. */
+export const DAILY_TOP_PLAYERS_LIMIT = 10
+
+/** 24-hour cooldown between team changes (in milliseconds). */
+export const TEAM_CHANGE_COOLDOWN_MS = 24 * 60 * 60 * 1000
+
+/** 24-hour TTL for cached subreddit lookups in Redis (in seconds). */
+export const SUBREDDIT_CACHE_TTL_SEC = 24 * 60 * 60
+
+/** Safe preset subreddit suggestions shown alongside popular player-picked teams. */
+export const PRESET_SUGGESTED_SUBREDDITS: readonly string[] = [
+  'memes',
+  'gaming',
+  'aww',
+  'AskReddit',
+  'cricket',
+  'soccer',
+  'pics',
+  'todayilearned',
+]
+
 /** All 6 original dog goalkeeper breeds. */
 export type DogBreed =
   | 'hound'
@@ -13,7 +37,7 @@ export type DogBreed =
 /** Original round crest motifs (no country flags). */
 export type CrestStyle = 'flame' | 'star' | 'crown' | 'diamond'
 
-/** Team metadata configured per post (by creator or defaults). */
+/** Team visual & identity config. */
 export type TeamConfig = {
   id: string
   name: string
@@ -21,11 +45,36 @@ export type TeamConfig = {
   accent: string
   breed: DogBreed
   crestStyle: CrestStyle
+  iconUrl?: string | null
 }
 
 /** Live team score standing for the team leaderboard. */
 export type TeamStanding = TeamConfig & {
   goals: number
+  members?: number
+}
+
+/** A user's saved subreddit team. */
+export type PickedTeam = {
+  slug: string
+  name: string
+  iconUrl: string | null
+  color: string
+  accent: string
+  crestStyle: CrestStyle
+  chosenAtMs: number
+}
+
+/** Subreddit suggestion shown under the team picker search field. */
+export type TeamSuggestion = {
+  slug: string
+  name: string
+  iconUrl: string | null
+  color: string
+  accent: string
+  crestStyle: CrestStyle
+  members: number
+  isPreset: boolean
 }
 
 /** Single row in the Top 10 personal streak leaderboard. */
@@ -39,23 +88,59 @@ export type LeaderboardEntry = {
 export type UserSummary = {
   username: string | null
   selectedTeamId: string | null
+  pickedTeam: PickedTeam | null
+  nextChangeAtMs: number | null
   best: number
   totalGoals: number
+  rank: number | null
+  totalGoalsRank: number | null
+  dailyBest: number
+  dailyRank: number | null
 }
 
 /** Generic error payload returned by all endpoints. */
 export type ErrorRsp = {
   error: string
   status: number
+  nextChangeAtMs?: number
 }
 
 /** Initial payload loaded by Launch Banner, Game Menu, and Play Screen. */
 export type GameInitRsp = {
   teams: TeamStanding[]
   players: LeaderboardEntry[]
+  totalGoalsPlayers: LeaderboardEntry[]
+  dailyPlayers: LeaderboardEntry[]
   user: UserSummary
   postTitle: string
   updatedAtMs: number
+}
+
+/** Response for `GET /api/team/lookup?name=...`. */
+export type TeamLookupRsp =
+  | {
+      valid: true
+      team: Omit<PickedTeam, 'chosenAtMs'>
+    }
+  | {
+      valid: false
+      slug: string
+      reason: string
+    }
+
+/** Response for `GET /api/team/suggestions`. */
+export type TeamSuggestionsRsp = {
+  suggestions: TeamSuggestion[]
+}
+
+/** Request/response for `POST /api/team/pick`. */
+export type PickTeamReq = {
+  subreddit: string
+}
+export type PickTeamRsp = {
+  pickedTeam: PickedTeam
+  nextChangeAtMs: number
+  teams: TeamStanding[]
 }
 
 /** Request/response to store the player's selected team in Redis. */
@@ -76,10 +161,16 @@ export type SubmitScoreRsp = {
   streak: number
   best: number
   userTotalGoals: number
+  userRank: number | null
+  userTotalGoalsRank: number | null
+  userDailyBest: number
+  userDailyRank: number | null
   isNewBest: boolean
   teamTotal: number
   teams: TeamStanding[]
   players: LeaderboardEntry[]
+  totalGoalsPlayers: LeaderboardEntry[]
+  dailyPlayers: LeaderboardEntry[]
   updatedAtMs: number
 }
 
@@ -87,6 +178,8 @@ export type SubmitScoreRsp = {
 export type LeaderboardRsp = {
   teams: TeamStanding[]
   players: LeaderboardEntry[]
+  totalGoalsPlayers: LeaderboardEntry[]
+  dailyPlayers: LeaderboardEntry[]
   user: UserSummary
   updatedAtMs: number
 }
@@ -119,10 +212,23 @@ const ALL_BREEDS: readonly DogBreed[] = [
   'corgi',
 ]
 
+const ALL_CRESTS: readonly CrestStyle[] = ['flame', 'star', 'crown', 'diamond']
+
+const SUBREDDIT_PALETTE: readonly {color: string; accent: string}[] = [
+  {color: '#f4402c', accent: '#ff9689'},
+  {color: '#19b5a5', accent: '#7feae0'},
+  {color: '#ffc83d', accent: '#ffe89a'},
+  {color: '#5b4bff', accent: '#b4adff'},
+  {color: '#22c55e', accent: '#86efac'},
+  {color: '#ec4899', accent: '#f9a8d4'},
+  {color: '#f97316', accent: '#fdba74'},
+  {color: '#0ea5e9', accent: '#7dd3fc'},
+]
+
 /** Default 4 rival subreddits if the post creator does not override them. */
 export const DEFAULT_TEAMS: readonly TeamConfig[] = [
   {
-    id: 'red',
+    id: 'memes',
     name: 'r/memes',
     color: '#f4402c',
     accent: '#ff9689',
@@ -130,7 +236,7 @@ export const DEFAULT_TEAMS: readonly TeamConfig[] = [
     crestStyle: 'flame',
   },
   {
-    id: 'teal',
+    id: 'gaming',
     name: 'r/gaming',
     color: '#19b5a5',
     accent: '#7feae0',
@@ -138,7 +244,7 @@ export const DEFAULT_TEAMS: readonly TeamConfig[] = [
     crestStyle: 'star',
   },
   {
-    id: 'yellow',
+    id: 'aww',
     name: 'r/aww',
     color: '#ffc83d',
     accent: '#ffe89a',
@@ -146,7 +252,7 @@ export const DEFAULT_TEAMS: readonly TeamConfig[] = [
     crestStyle: 'crown',
   },
   {
-    id: 'indigo',
+    id: 'askreddit',
     name: 'r/AskReddit',
     color: '#5b4bff',
     accent: '#b4adff',
@@ -164,6 +270,69 @@ const TEAM_PALETTE: readonly Pick<
   {id: 'yellow', color: '#ffc83d', accent: '#ffe89a', crestStyle: 'crown'},
   {id: 'indigo', color: '#5b4bff', accent: '#b4adff', crestStyle: 'diamond'},
 ]
+
+function hashString(input: string): number {
+  let hash = 2166136261
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i)
+    hash = Math.imul(hash, 16777619)
+  }
+  return hash >>> 0
+}
+
+/**
+ * Normalizes user-entered subreddit text ("cricket", "r/cricket", "/r/cricket")
+ * into a lowercase bare subreddit slug, or returns null if syntax is invalid.
+ */
+export function normalizeSubredditInput(raw: string): string | null {
+  const cleaned = raw
+    .trim()
+    .replace(/^\/+/, '')
+    .replace(/^r\//i, '')
+    .replace(/\/+$/, '')
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_]{1,20}$/.test(cleaned)) {
+    return null
+  }
+  return cleaned.toLowerCase()
+}
+
+/** Formats a bare subreddit name into `r/Name` display form. */
+export function formatSubredditDisplay(nameWithoutPrefix: string): string {
+  const clean = nameWithoutPrefix
+    .trim()
+    .replace(/^\/+/, '')
+    .replace(/^r\//i, '')
+  return `r/${clean}`
+}
+
+/** Builds deterministic colors, crest, and keeper breed for any subreddit slug. */
+export function buildTeamVisuals(
+  slug: string,
+  displayName?: string,
+  iconUrl: string | null = null,
+): TeamConfig {
+  const preset = DEFAULT_TEAMS.find(t => t.id === slug)
+  const h = hashString(slug)
+  const pal = preset ??
+    SUBREDDIT_PALETTE[h % SUBREDDIT_PALETTE.length] ?? {
+      color: '#f4402c',
+      accent: '#ff9689',
+    }
+  const crestStyle =
+    preset?.crestStyle ?? ALL_CRESTS[(h >>> 3) % ALL_CRESTS.length] ?? 'star'
+  const breed =
+    preset?.breed ?? ALL_BREEDS[(h >>> 6) % ALL_BREEDS.length] ?? 'hound'
+
+  return {
+    id: slug,
+    name: displayName || preset?.name || `r/${slug}`,
+    color: pal.color,
+    accent: pal.accent,
+    breed,
+    crestStyle,
+    iconUrl,
+  }
+}
 
 /** Picks a deterministic breed for a team, keeping Team 1 default as `hound`. */
 export function pickBreedForTeam(name: string, index: number): DogBreed {
@@ -202,6 +371,7 @@ export function normalizeTeamConfig(
     accent: raw.accent || fallback?.accent || '#ff9689',
     breed,
     crestStyle: raw.crestStyle ?? fallback?.crestStyle ?? 'star',
+    iconUrl: raw.iconUrl ?? null,
   }
 }
 
@@ -279,6 +449,9 @@ export function formatShareComment(streak: number, teamName: string): string {
 export type Endpoint = (typeof Endpoint)[keyof typeof Endpoint]
 export const Endpoint = {
   Init: 'api/init',
+  LookupTeam: 'api/team/lookup',
+  TeamSuggestions: 'api/team/suggestions',
+  PickTeam: 'api/team/pick',
   SelectTeam: 'api/team',
   Score: 'api/score',
   Leaderboard: 'api/leaderboard',
@@ -290,6 +463,9 @@ export const Endpoint = {
 
 export const EndpointMethod = {
   [Endpoint.Init]: 'GET',
+  [Endpoint.LookupTeam]: 'GET',
+  [Endpoint.TeamSuggestions]: 'GET',
+  [Endpoint.PickTeam]: 'POST',
   [Endpoint.SelectTeam]: 'POST',
   [Endpoint.Score]: 'POST',
   [Endpoint.Leaderboard]: 'GET',

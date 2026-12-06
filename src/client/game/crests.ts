@@ -1,12 +1,73 @@
-import type {CrestStyle, TeamConfig} from '../../shared/api.ts'
+import type {TeamConfig} from '../../shared/api.ts'
 
 export const OUTLINE_NAVY = '#1a2a6b'
 
-type CrestInput = Pick<TeamConfig, 'color' | 'accent' | 'crestStyle' | 'name'>
+type CrestInput = Pick<
+  TeamConfig,
+  'color' | 'accent' | 'crestStyle' | 'name'
+> & {
+  iconUrl?: string | null
+}
+
+type CachedLogoEntry =
+  | {status: 'loading'; img: HTMLImageElement}
+  | {status: 'ready'; img: HTMLImageElement}
+  | {status: 'error'}
+
+const logoImageCache = new Map<string, CachedLogoEntry>()
 
 /**
- * Draws a flat 2D cartoon round team crest on Canvas with a thick `#1a2a6b`
- * outline (no country flags, no gradients).
+ * Preloads a subreddit icon URL into an in-memory image cache so canvas
+ * rendering on the goal net can draw the exact team logo synchronously.
+ */
+export function preloadTeamLogo(iconUrl: string | null | undefined): void {
+  const url = iconUrl?.trim()
+  if (!url || !/^https?:\/\//i.test(url)) return
+  if (typeof Image === 'undefined') return
+  if (logoImageCache.has(url)) return
+
+  const img = new Image()
+  img.referrerPolicy = 'no-referrer'
+  const entry: CachedLogoEntry = {status: 'loading', img}
+  logoImageCache.set(url, entry)
+
+  img.addEventListener('load', () => {
+    if (img.naturalWidth > 0) {
+      logoImageCache.set(url, {status: 'ready', img})
+    } else {
+      logoImageCache.set(url, {status: 'error'})
+    }
+  })
+  img.addEventListener('error', () => {
+    logoImageCache.set(url, {status: 'error'})
+  })
+  img.src = url
+}
+
+function getReadyLogoImage(
+  iconUrl: string | null | undefined,
+): HTMLImageElement | null {
+  const url = iconUrl?.trim()
+  if (!url || !/^https?:\/\//i.test(url)) return null
+  preloadTeamLogo(url)
+  const cached = logoImageCache.get(url)
+  if (cached?.status === 'ready' && cached.img.naturalWidth > 0) {
+    return cached.img
+  }
+  return null
+}
+
+function getTeamMonogram(name: string): string {
+  const clean = name.trim().replace(/^\/+/, '').replace(/^r\//i, '')
+  const ch = clean.charAt(0).toUpperCase()
+  return ch ? `r/${ch}` : 'r/'
+}
+
+/**
+ * Draws a flat 2D round team badge on Canvas with a thick `#1a2a6b` outline.
+ * Uses the subreddit's icon image when available, falling back to the team's
+ * `r/<initial>` monogram on its team color. Optional `whiteMix` (`0..1`)
+ * morphs from a crisp white silhouette into the full-color logo.
  */
 export function drawRoundCrest(
   ctx: CanvasRenderingContext2D,
@@ -14,139 +75,113 @@ export function drawRoundCrest(
   cy: number,
   radius: number,
   team: CrestInput,
+  whiteMix = 0,
 ): void {
   const lineW = Math.max(1.8, radius * 0.14)
+  const mix = Math.max(0, Math.min(1, whiteMix))
 
-  ctx.save()
-  ctx.translate(cx, cy)
+  if (mix < 0.98) {
+    ctx.save()
+    if (mix > 0) {
+      ctx.globalAlpha *= 1 - mix * 0.85
+    }
+    ctx.translate(cx, cy)
 
-  // Outer white badge border + thick navy outline.
-  ctx.fillStyle = '#ffffff'
-  ctx.strokeStyle = OUTLINE_NAVY
-  ctx.lineWidth = lineW
-  ctx.beginPath()
-  ctx.arc(0, 0, radius, 0, Math.PI * 2)
-  ctx.fill()
-  ctx.stroke()
+    // Outer white badge border + thick navy outline.
+    ctx.fillStyle = '#ffffff'
+    ctx.strokeStyle = OUTLINE_NAVY
+    ctx.lineWidth = lineW
+    ctx.beginPath()
+    ctx.arc(0, 0, radius, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.stroke()
 
-  // Inner flat colored crest disc.
-  const innerR = radius * 0.8
-  ctx.fillStyle = team.color
-  ctx.beginPath()
-  ctx.arc(0, 0, innerR, 0, Math.PI * 2)
-  ctx.fill()
+    const innerR = radius * 0.8
+    const logoImg = getReadyLogoImage(team.iconUrl)
 
-  ctx.save()
-  ctx.beginPath()
-  ctx.arc(0, 0, innerR, 0, Math.PI * 2)
-  ctx.clip()
+    if (logoImg) {
+      ctx.save()
+      ctx.beginPath()
+      ctx.arc(0, 0, innerR, 0, Math.PI * 2)
+      ctx.clip()
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(-innerR, -innerR, innerR * 2, innerR * 2)
+      ctx.drawImage(logoImg, -innerR, -innerR, innerR * 2, innerR * 2)
+      ctx.restore()
+    } else {
+      ctx.fillStyle = team.color
+      ctx.beginPath()
+      ctx.arc(0, 0, innerR, 0, Math.PI * 2)
+      ctx.fill()
 
-  drawCrestMotif(ctx, innerR, team.crestStyle, team.accent, team.color)
-  ctx.restore()
+      ctx.save()
+      ctx.beginPath()
+      ctx.arc(0, 0, innerR, 0, Math.PI * 2)
+      ctx.clip()
+      drawTeamMonogram(ctx, innerR, team.name, team.accent)
+      ctx.restore()
+    }
 
-  // Crisp inner navy ring.
-  ctx.strokeStyle = OUTLINE_NAVY
-  ctx.lineWidth = Math.max(1.4, radius * 0.09)
-  ctx.beginPath()
-  ctx.arc(0, 0, innerR, 0, Math.PI * 2)
-  ctx.stroke()
+    // Crisp inner navy ring.
+    ctx.strokeStyle = OUTLINE_NAVY
+    ctx.lineWidth = Math.max(1.4, radius * 0.09)
+    ctx.beginPath()
+    ctx.arc(0, 0, innerR, 0, Math.PI * 2)
+    ctx.stroke()
 
-  ctx.restore()
+    ctx.restore()
+  }
+
+  // White-symbol overlay during catch conversion shake before morphing into color.
+  if (mix > 0.01) {
+    ctx.save()
+    ctx.globalAlpha *= mix
+    ctx.translate(cx, cy)
+
+    ctx.fillStyle = '#ffffff'
+    ctx.beginPath()
+    ctx.arc(0, 0, radius + lineW * 0.52 * mix, 0, Math.PI * 2)
+    ctx.fill()
+
+    const innerR = radius * 0.78
+    ctx.fillStyle = '#eef4ff'
+    ctx.beginPath()
+    ctx.arc(0, 0, innerR, 0, Math.PI * 2)
+    ctx.fill()
+
+    ctx.strokeStyle = '#dbeafe'
+    ctx.lineWidth = Math.max(1.2, radius * 0.08)
+    ctx.beginPath()
+    ctx.arc(0, 0, innerR, 0, Math.PI * 2)
+    ctx.stroke()
+
+    ctx.restore()
+  }
 }
 
-function drawCrestMotif(
+function drawTeamMonogram(
   ctx: CanvasRenderingContext2D,
   r: number,
-  style: CrestStyle,
+  teamName: string,
   accent: string,
-  baseColor: string,
 ): void {
-  if (style === 'flame') {
-    // Diagonal club sash + bold lightning bolt.
-    ctx.fillStyle = accent
-    ctx.beginPath()
-    ctx.moveTo(-r * 1.1, r * 0.45)
-    ctx.lineTo(r * 0.45, -r * 1.1)
-    ctx.lineTo(r * 1.1, -r * 0.45)
-    ctx.lineTo(-r * 0.45, r * 1.1)
-    ctx.closePath()
-    ctx.fill()
-
-    ctx.fillStyle = '#ffffff'
-    ctx.strokeStyle = OUTLINE_NAVY
-    ctx.lineWidth = Math.max(1.2, r * 0.11)
-    ctx.beginPath()
-    ctx.moveTo(r * 0.12, -r * 0.62)
-    ctx.lineTo(-r * 0.34, r * 0.04)
-    ctx.lineTo(0, r * 0.04)
-    ctx.lineTo(-r * 0.14, r * 0.62)
-    ctx.lineTo(r * 0.36, -r * 0.06)
-    ctx.lineTo(0.02 * r, -r * 0.06)
-    ctx.closePath()
-    ctx.fill()
-    ctx.stroke()
-    return
-  }
-
-  if (style === 'star') {
-    // Horizontal twin bands + crisp 5-point center star.
-    ctx.fillStyle = '#ffffff'
-    ctx.fillRect(-r, -r * 0.28, r * 2, r * 0.56)
-    ctx.fillStyle = accent
-    ctx.fillRect(-r, -r * 0.14, r * 2, r * 0.28)
-
-    ctx.fillStyle = '#ffffff'
-    ctx.strokeStyle = OUTLINE_NAVY
-    ctx.lineWidth = Math.max(1.2, r * 0.11)
-    traceStar(ctx, 0, 0, 5, r * 0.54, r * 0.24)
-    ctx.fill()
-    ctx.stroke()
-    return
-  }
-
-  if (style === 'crown') {
-    // Lower half-band + bold tournament crown.
-    ctx.fillStyle = OUTLINE_NAVY
-    ctx.fillRect(-r, r * 0.24, r * 2, r * 0.85)
-
-    ctx.fillStyle = '#ffffff'
-    ctx.strokeStyle = OUTLINE_NAVY
-    ctx.lineWidth = Math.max(1.2, r * 0.11)
-    ctx.beginPath()
-    ctx.moveTo(-r * 0.52, r * 0.28)
-    ctx.lineTo(-r * 0.58, -r * 0.32)
-    ctx.lineTo(-r * 0.22, -r * 0.05)
-    ctx.lineTo(0, -r * 0.48)
-    ctx.lineTo(r * 0.22, -r * 0.05)
-    ctx.lineTo(r * 0.58, -r * 0.32)
-    ctx.lineTo(r * 0.52, r * 0.28)
-    ctx.closePath()
-    ctx.fill()
-    ctx.stroke()
-
-    ctx.fillStyle = baseColor
-    ctx.beginPath()
-    ctx.arc(0, r * 0.06, r * 0.11, 0, Math.PI * 2)
-    ctx.fill()
-    return
-  }
-
-  // 'diamond' motif: quartered shield halves + center diamond.
-  ctx.fillStyle = accent
-  ctx.fillRect(-r, -r, r, r)
-  ctx.fillRect(0, 0, r, r)
-
-  ctx.fillStyle = '#ffffff'
-  ctx.strokeStyle = OUTLINE_NAVY
-  ctx.lineWidth = Math.max(1.2, r * 0.11)
+  // Subtle accent ring inside the colored disc.
+  ctx.strokeStyle = accent
+  ctx.lineWidth = Math.max(1.2, r * 0.14)
   ctx.beginPath()
-  ctx.moveTo(0, -r * 0.56)
-  ctx.lineTo(r * 0.48, 0)
-  ctx.lineTo(0, r * 0.56)
-  ctx.lineTo(-r * 0.48, 0)
-  ctx.closePath()
-  ctx.fill()
+  ctx.arc(0, 0, r * 0.78, 0, Math.PI * 2)
   ctx.stroke()
+
+  const label = getTeamMonogram(teamName)
+  const fontSize = Math.max(7, Math.round(r * 0.76))
+  ctx.font = `800 ${fontSize}px "Fredoka", "Nunito", ui-rounded, sans-serif`
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.lineWidth = Math.max(1.4, r * 0.14)
+  ctx.strokeStyle = OUTLINE_NAVY
+  ctx.strokeText(label, 0, 1)
+  ctx.fillStyle = '#ffffff'
+  ctx.fillText(label, 0, 1)
 }
 
 /** Draws a 5-point (or N-point) star path centered at `(cx, cy)`. */
@@ -214,4 +249,36 @@ export function createCrestElement(
     drawRoundCrest(ctx, sizePx / 2, sizePx / 2, sizePx * 0.44, team)
   }
   return canvas
+}
+
+/**
+ * Renders a subreddit icon `<img>` when a valid URL is available,
+ * falling back cleanly to the vector/canvas crest if absent or broken.
+ */
+export function createTeamBadgeElement(
+  team: CrestInput & {iconUrl?: string | null},
+  sizePx = 42,
+): HTMLElement {
+  const url = team.iconUrl?.trim()
+  if (url && /^https?:\/\//i.test(url)) {
+    const wrap = document.createElement('span')
+    wrap.className = 'team-icon-wrap'
+    wrap.style.width = `${sizePx}px`
+    wrap.style.height = `${sizePx}px`
+
+    const img = document.createElement('img')
+    img.src = url
+    img.alt = `${team.name} icon`
+    img.className = 'team-icon-img'
+    img.width = sizePx
+    img.height = sizePx
+    img.referrerPolicy = 'no-referrer'
+    img.addEventListener('error', () => {
+      wrap.replaceWith(createCrestElement(team, sizePx))
+    })
+
+    wrap.append(img)
+    return wrap
+  }
+  return createCrestElement(team, sizePx)
 }

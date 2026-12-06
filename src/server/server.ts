@@ -7,35 +7,49 @@ import type {
   UiResponse,
 } from '@devvit/web/shared'
 import {
-  buildTeamsFromNames,
+  buildTeamVisuals,
   type CreateMatchFormValues,
   DEFAULT_TEAMS,
   Endpoint,
   EndpointMethod,
   type ErrorRsp,
   formatShareComment,
+  formatSubredditDisplay,
   type GameInitRsp,
   isValidStreak,
   type LeaderboardRsp,
   MAX_STREAK_EXCLUSIVE,
+  normalizeSubredditInput,
+  type PickTeamReq,
+  type PickTeamRsp,
   type SelectTeamReq,
   type SelectTeamRsp,
   type ShareScoreReq,
   type ShareScoreRsp,
   type SubmitScoreReq,
   type SubmitScoreRsp,
+  type TeamLookupRsp,
+  type TeamSuggestionsRsp,
 } from '../shared/api.ts'
 import {
+  dbGetCachedSubredditLookup,
   dbGetLeaderboard,
   dbGetPostTitle,
+  dbGetTeamSuggestions,
+  dbGetUserPickedTeam,
   dbRecordScore,
   dbResolveTeam,
   dbSavePostMeta,
+  dbSetCachedSubredditLookup,
+  dbSetUserPickedTeam,
   dbSetUserTeam,
 } from './db.ts'
 
 type AnyRsp =
   | GameInitRsp
+  | TeamLookupRsp
+  | TeamSuggestionsRsp
+  | PickTeamRsp
   | SelectTeamRsp
   | SubmitScoreRsp
   | LeaderboardRsp
@@ -46,12 +60,19 @@ type AnyRsp =
 
 class HttpError extends Error {
   readonly status: number
+  readonly nextChangeAtMs?: number
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, nextChangeAtMs?: number) {
     super(message)
     this.status = status
+    if (nextChangeAtMs !== undefined) {
+      this.nextChangeAtMs = nextChangeAtMs
+    }
   }
 }
+
+const INELIGIBLE_SUBREDDIT_RE =
+  /not found|404|403|forbidden|private|banned|quarantined|invalid subreddit|does not exist|suspended|no subreddit|permission|not_found|permission_denied|invalid_argument/i
 
 /** Main HTTP request handler registered with Devvit's `createServer`. */
 export async function onReq(
@@ -62,11 +83,14 @@ export async function onReq(
     await route(reqMsg, rspMsg)
   } catch (err) {
     if (err instanceof HttpError) {
-      writeJson<ErrorRsp>(
-        err.status,
-        {error: err.message, status: err.status},
-        rspMsg,
-      )
+      const payload: ErrorRsp = {
+        error: err.message,
+        status: err.status,
+        ...(err.nextChangeAtMs !== undefined
+          ? {nextChangeAtMs: err.nextChangeAtMs}
+          : {}),
+      }
+      writeJson<ErrorRsp>(err.status, payload, rspMsg)
       return
     }
     const msg = `server error; ${err instanceof Error ? err.stack : err}`
@@ -83,8 +107,8 @@ async function route(
   reqMsg: IncomingMessage,
   rspMsg: ServerResponse,
 ): Promise<void> {
-  const pathname = new URL(reqMsg.url ?? '/', 'http://localhost').pathname
-  const endpoint = pathname.slice(1) as Endpoint
+  const url = new URL(reqMsg.url ?? '/', 'http://localhost')
+  const endpoint = url.pathname.slice(1) as Endpoint
   const method = EndpointMethod[endpoint]
 
   let rsp: AnyRsp
@@ -94,6 +118,15 @@ async function route(
     switch (endpoint) {
       case Endpoint.Init:
         rsp = await routeInit()
+        break
+      case Endpoint.LookupTeam:
+        rsp = await routeLookupTeam(url)
+        break
+      case Endpoint.TeamSuggestions:
+        rsp = await routeTeamSuggestions()
+        break
+      case Endpoint.PickTeam:
+        rsp = await routePickTeam(reqMsg)
         break
       case Endpoint.SelectTeam:
         rsp = await routeSelectTeam(reqMsg)
@@ -144,13 +177,184 @@ function requireUsername(): string {
   return username
 }
 
+function requireUserId(): string {
+  const userId = context.userId?.trim()
+  if (!userId) {
+    throw new HttpError(401, 'Sign in to Reddit to pick your team')
+  }
+  return userId
+}
+
+function formatCooldownMessage(nextChangeAtMs: number): string {
+  const remainingMs = Math.max(0, nextChangeAtMs - Date.now())
+  const totalMins = Math.ceil(remainingMs / 60_000)
+  const hours = Math.floor(totalMins / 60)
+  const mins = totalMins % 60
+  if (hours > 0) {
+    return `You can change your team again in ${hours}h ${mins}m`
+  }
+  return `You can change your team again in ${Math.max(1, mins)}m`
+}
+
+async function lookupAndCacheSubreddit(
+  rawName: string,
+): Promise<TeamLookupRsp> {
+  const slug = normalizeSubredditInput(rawName)
+  if (!slug) {
+    return {
+      valid: false,
+      slug: rawName.trim(),
+      reason: "Can't use that one",
+    }
+  }
+
+  const cached = await dbGetCachedSubredditLookup(slug)
+  if (cached) {
+    return cached
+  }
+
+  let info: Awaited<ReturnType<typeof reddit.getSubredditInfoByName>>
+  try {
+    info = await reddit.getSubredditInfoByName(slug)
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (INELIGIBLE_SUBREDDIT_RE.test(msg)) {
+      const ineligible: TeamLookupRsp = {
+        valid: false,
+        slug,
+        reason: "Can't use that one",
+      }
+      await dbSetCachedSubredditLookup(slug, ineligible)
+      return ineligible
+    }
+    throw new HttpError(
+      503,
+      'Could not check that subreddit right now. Please try again.',
+    )
+  }
+
+  const blockedType =
+    info.type === 'private' ||
+    info.type === 'employees_only' ||
+    info.type === 'gold_only' ||
+    info.type === 'gold_restricted' ||
+    info.type === 'user'
+
+  if (
+    !info.id ||
+    !info.name ||
+    info.isNsfw ||
+    info.isQuarantined ||
+    blockedType
+  ) {
+    const ineligible: TeamLookupRsp = {
+      valid: false,
+      slug,
+      reason: "Can't use that one",
+    }
+    await dbSetCachedSubredditLookup(slug, ineligible)
+    return ineligible
+  }
+
+  let iconUrl: string | null = null
+  try {
+    const styles = await reddit.getSubredditStyles(info.id)
+    const candidate = styles.icon?.trim()
+    iconUrl = candidate || null
+  } catch {
+    // Subreddit may not define custom styles; fall back to default crest.
+    iconUrl = null
+  }
+
+  const displayName = formatSubredditDisplay(info.name)
+  const visuals = buildTeamVisuals(slug, displayName, iconUrl)
+  const result: TeamLookupRsp = {
+    valid: true,
+    team: {
+      slug,
+      name: visuals.name,
+      iconUrl,
+      color: visuals.color,
+      accent: visuals.accent,
+      crestStyle: visuals.crestStyle,
+    },
+  }
+  await dbSetCachedSubredditLookup(slug, result)
+  return result
+}
+
 async function routeInit(): Promise<GameInitRsp> {
   const t3 = requirePostId()
   const [leaderboard, postTitle] = await Promise.all([
-    dbGetLeaderboard(t3, context.username, context.postData),
+    dbGetLeaderboard(t3, context.userId, context.username, context.postData),
     dbGetPostTitle(t3, context.postData),
   ])
   return {...leaderboard, postTitle}
+}
+
+async function routeLookupTeam(url: URL): Promise<TeamLookupRsp> {
+  requirePostId()
+  const rawName = url.searchParams.get('name') ?? ''
+  if (!rawName.trim()) {
+    throw new HttpError(400, 'Enter a subreddit name')
+  }
+  return lookupAndCacheSubreddit(rawName)
+}
+
+async function routeTeamSuggestions(): Promise<TeamSuggestionsRsp> {
+  requirePostId()
+  const suggestions = await dbGetTeamSuggestions()
+  return {suggestions}
+}
+
+async function routePickTeam(reqMsg: IncomingMessage): Promise<PickTeamRsp> {
+  const t3 = requirePostId()
+  const userId = requireUserId()
+  const username = requireUsername()
+  const body = await readJson<Partial<PickTeamReq>>(reqMsg)
+
+  if (typeof body.subreddit !== 'string' || !body.subreddit.trim()) {
+    throw new HttpError(400, 'subreddit is required')
+  }
+
+  const lookup = await lookupAndCacheSubreddit(body.subreddit)
+  if (!lookup.valid) {
+    throw new HttpError(400, lookup.reason)
+  }
+
+  const saved = await dbSetUserPickedTeam(t3, userId, username, lookup.team)
+  if (!saved.ok) {
+    throw new HttpError(
+      429,
+      formatCooldownMessage(saved.nextChangeAtMs),
+      saved.nextChangeAtMs,
+    )
+  }
+
+  // Optional best-effort flair sync; ignore permission or subreddit config errors silently.
+  if (context.subredditName) {
+    try {
+      await reddit.setUserFlair({
+        subredditName: context.subredditName,
+        username,
+        text: saved.pickedTeam.name,
+      })
+    } catch {
+      // Ignore flair failures silently; the game must still work.
+    }
+  }
+
+  const leaderboard = await dbGetLeaderboard(
+    t3,
+    userId,
+    username,
+    context.postData,
+  )
+  return {
+    pickedTeam: saved.pickedTeam,
+    nextChangeAtMs: saved.nextChangeAtMs,
+    teams: leaderboard.teams,
+  }
 }
 
 async function routeSelectTeam(
@@ -164,13 +368,18 @@ async function routeSelectTeam(
     throw new HttpError(400, 'team is required')
   }
 
-  const team = await dbResolveTeam(t3, body.team, context.postData)
+  const team = await dbResolveTeam(t3, body.team)
   if (!team) {
     throw new HttpError(400, 'Unknown team for this match')
   }
 
   await dbSetUserTeam(t3, username, team.id)
-  const leaderboard = await dbGetLeaderboard(t3, username, context.postData)
+  const leaderboard = await dbGetLeaderboard(
+    t3,
+    context.userId,
+    username,
+    context.postData,
+  )
   return {selectedTeamId: team.id, teams: leaderboard.teams}
 }
 
@@ -186,38 +395,61 @@ async function routeScore(reqMsg: IncomingMessage): Promise<SubmitScoreRsp> {
     )
   }
 
-  if (typeof body.team !== 'string') {
-    throw new HttpError(400, 'team is required')
+  const pickedTeam = context.userId
+    ? await dbGetUserPickedTeam(context.userId)
+    : null
+
+  let targetTeamId: string | undefined
+  if (pickedTeam) {
+    targetTeamId = pickedTeam.slug
+  } else if (typeof body.team === 'string') {
+    const resolved = await dbResolveTeam(t3, body.team)
+    targetTeamId = resolved?.id
   }
 
-  const team = await dbResolveTeam(t3, body.team, context.postData)
-  if (!team) {
-    throw new HttpError(400, 'Unknown team for this match')
+  if (!targetTeamId) {
+    throw new HttpError(400, 'Pick your subreddit team before scoring')
   }
 
   const {best, userTotalGoals, isNewBest, teamTotal} = await dbRecordScore(
     t3,
     username,
-    team.id,
+    targetTeamId,
     body.streak,
   )
-  const leaderboard = await dbGetLeaderboard(t3, username, context.postData)
+  const leaderboard = await dbGetLeaderboard(
+    t3,
+    context.userId,
+    username,
+    context.postData,
+  )
 
   return {
     streak: body.streak,
     best,
     userTotalGoals,
+    userRank: leaderboard.user.rank,
+    userTotalGoalsRank: leaderboard.user.totalGoalsRank,
+    userDailyBest: leaderboard.user.dailyBest,
+    userDailyRank: leaderboard.user.dailyRank,
     isNewBest,
     teamTotal,
     teams: leaderboard.teams,
     players: leaderboard.players,
+    totalGoalsPlayers: leaderboard.totalGoalsPlayers,
+    dailyPlayers: leaderboard.dailyPlayers,
     updatedAtMs: leaderboard.updatedAtMs,
   }
 }
 
 async function routeLeaderboard(): Promise<LeaderboardRsp> {
   const t3 = requirePostId()
-  return dbGetLeaderboard(t3, context.username, context.postData)
+  return dbGetLeaderboard(
+    t3,
+    context.userId,
+    context.username,
+    context.postData,
+  )
 }
 
 async function routeShare(reqMsg: IncomingMessage): Promise<ShareScoreRsp> {
@@ -232,16 +464,18 @@ async function routeShare(reqMsg: IncomingMessage): Promise<ShareScoreRsp> {
     )
   }
 
-  if (typeof body.team !== 'string') {
-    throw new HttpError(400, 'team is required')
+  const pickedTeam = context.userId
+    ? await dbGetUserPickedTeam(context.userId)
+    : null
+  let teamName = pickedTeam?.name
+  if (!teamName && typeof body.team === 'string') {
+    teamName = (await dbResolveTeam(t3, body.team))?.name
+  }
+  if (!teamName) {
+    throw new HttpError(400, 'Pick your subreddit team before sharing')
   }
 
-  const team = await dbResolveTeam(t3, body.team, context.postData)
-  if (!team) {
-    throw new HttpError(400, 'Unknown team for this match')
-  }
-
-  const text = formatShareComment(body.streak, team.name)
+  const text = formatShareComment(body.streak, teamName)
   const comment = await reddit.submitComment({
     id: t3,
     text,
@@ -256,7 +490,7 @@ async function routeAppInstall(): Promise<TriggerResponse> {
   const teams = [...DEFAULT_TEAMS]
   const post = await reddit.submitCustomPost({
     title: postTitle,
-    postData: {teams, postTitle: 'Pawnalty'},
+    postData: {postTitle: 'Pawnalty'},
   })
   await dbSavePostMeta(post.id, teams, 'Pawnalty')
   return {}
@@ -269,7 +503,7 @@ function routeMenuNewPost(): UiResponse {
       form: {
         title: 'Create Pawnalty Match',
         description:
-          'Pick 4 subreddits for players to represent in a shootout (e.g. r/memes, r/gaming, r/aww, r/AskReddit).',
+          'Launch a Pawnalty shootout post where every player picks their subreddit team.',
         acceptLabel: 'Launch Match Post',
         fields: [
           {
@@ -277,34 +511,6 @@ function routeMenuNewPost(): UiResponse {
             name: 'title',
             label: 'Post Title',
             defaultValue: '⚽ Pawnalty — Rep Your Subreddit & Shoot!',
-            required: true,
-          },
-          {
-            type: 'string',
-            name: 'team1',
-            label: 'Subreddit 1 (Red)',
-            defaultValue: DEFAULT_TEAMS[0]?.name ?? 'r/memes',
-            required: true,
-          },
-          {
-            type: 'string',
-            name: 'team2',
-            label: 'Subreddit 2 (Teal)',
-            defaultValue: DEFAULT_TEAMS[1]?.name ?? 'r/gaming',
-            required: true,
-          },
-          {
-            type: 'string',
-            name: 'team3',
-            label: 'Subreddit 3 (Gold)',
-            defaultValue: DEFAULT_TEAMS[2]?.name ?? 'r/aww',
-            required: true,
-          },
-          {
-            type: 'string',
-            name: 'team4',
-            label: 'Subreddit 4 (Royal)',
-            defaultValue: DEFAULT_TEAMS[3]?.name ?? 'r/AskReddit',
             required: true,
           },
         ],
@@ -317,20 +523,14 @@ async function routeFormCreateMatch(
   reqMsg: IncomingMessage,
 ): Promise<UiResponse> {
   const values = await readJson<CreateMatchFormValues>(reqMsg)
-  const teams = buildTeamsFromNames([
-    values.team1,
-    values.team2,
-    values.team3,
-    values.team4,
-  ])
   const title =
     values.title?.trim() || '⚽ Pawnalty — Rep Your Subreddit & Shoot!'
 
   const post = await reddit.submitCustomPost({
     title,
-    postData: {teams, postTitle: title},
+    postData: {postTitle: title},
   })
-  await dbSavePostMeta(post.id, teams, title)
+  await dbSavePostMeta(post.id, [...DEFAULT_TEAMS], title)
 
   return {
     showToast: {text: 'Pawnalty match post created!', appearance: 'success'},

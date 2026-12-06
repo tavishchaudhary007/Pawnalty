@@ -1,12 +1,22 @@
 import {redis} from '@devvit/web/server'
 import type {JsonObject, T3} from '@devvit/web/shared'
 import {
+  buildTeamVisuals,
+  DAILY_TOP_PLAYERS_LIMIT,
   DEFAULT_TEAMS,
   type LeaderboardEntry,
   type LeaderboardRsp,
+  normalizeSubredditInput,
   normalizeTeamConfig,
+  type PickedTeam,
+  PRESET_SUGGESTED_SUBREDDITS,
+  SUBREDDIT_CACHE_TTL_SEC,
+  TEAM_CHANGE_COOLDOWN_MS,
   type TeamConfig,
+  type TeamLookupRsp,
   type TeamStanding,
+  type TeamSuggestion,
+  TOP_PLAYERS_LIMIT,
 } from '../shared/api.ts'
 
 function teamsConfigKey(t3: T3): string {
@@ -33,6 +43,36 @@ function playerBestKey(t3: T3): string {
   return `post:${t3}:player_best`
 }
 
+function playerTotalGoalsKey(t3: T3): string {
+  return `post:${t3}:player_total_goals`
+}
+
+function utcDayKey(nowMs = Date.now()): string {
+  return new Date(nowMs).toISOString().slice(0, 10)
+}
+
+function dailyBestKey(t3: T3, dayKey = utcDayKey()): string {
+  return `post:${t3}:daily_best:${dayKey}`
+}
+
+const DAILY_BEST_TTL_SEC = 48 * 60 * 60
+
+function userPickedTeamKey(userId: string): string {
+  return `user:${userId}:team`
+}
+
+function subredditCacheKey(slug: string): string {
+  return `sub:cache:${slug}`
+}
+
+const TEAM_MEMBERS_KEY = 'teams:members'
+const TEAM_META_KEY = 'teams:meta'
+
+type StoredTeamMeta = {
+  name: string
+  iconUrl: string | null
+}
+
 function parseTeamArray(value: unknown): TeamConfig[] | null {
   if (!Array.isArray(value) || value.length !== 4) return null
   const valid = value.every(
@@ -48,7 +88,21 @@ function parseTeamArray(value: unknown): TeamConfig[] | null {
   )
 }
 
-/** Saves the post creator's 4 chosen teams and post title in Redis. */
+function parseTeamMeta(raw: string | null | undefined): StoredTeamMeta | null {
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as Partial<StoredTeamMeta>
+    if (typeof parsed.name !== 'string' || !parsed.name) return null
+    return {
+      name: parsed.name,
+      iconUrl: typeof parsed.iconUrl === 'string' ? parsed.iconUrl : null,
+    }
+  } catch {
+    return null
+  }
+}
+
+/** Saves post creator metadata (teams & title) in Redis. */
 export async function dbSavePostMeta(
   t3: T3,
   teams: readonly TeamConfig[],
@@ -60,7 +114,7 @@ export async function dbSavePostMeta(
   ])
 }
 
-/** Resolves the 4 teams configured for this post (postData -> Redis -> defaults). */
+/** Resolves any legacy post-level teams (or defaults). */
 export async function dbGetPostTeams(
   t3: T3,
   postData: JsonObject | undefined,
@@ -101,20 +155,210 @@ export async function dbGetPostTitle(
   return stored?.trim() || 'Pawnalty'
 }
 
-/** Matches a submitted team identifier against the post's 4 teams (by ID or name). */
-export async function dbResolveTeam(
-  t3: T3,
-  rawTeam: string,
-  postData: JsonObject | undefined,
-): Promise<TeamConfig | undefined> {
-  const needle = rawTeam.trim().toLowerCase()
-  if (!needle) return undefined
+/** Reads a cached subreddit lookup result from Redis (if still valid within 24h TTL). */
+export async function dbGetCachedSubredditLookup(
+  slug: string,
+): Promise<TeamLookupRsp | null> {
+  const raw = await redis.get(subredditCacheKey(slug))
+  if (!raw) return null
+  try {
+    return JSON.parse(raw) as TeamLookupRsp
+  } catch {
+    return null
+  }
+}
 
-  const teams = await dbGetPostTeams(t3, postData)
-  return teams.find(
-    team =>
-      team.id.toLowerCase() === needle || team.name.toLowerCase() === needle,
-  )
+/** Caches a subreddit lookup result in Redis for 24 hours. */
+export async function dbSetCachedSubredditLookup(
+  slug: string,
+  result: TeamLookupRsp,
+): Promise<void> {
+  const key = subredditCacheKey(slug)
+  await redis.set(key, JSON.stringify(result))
+  await redis.expire(key, SUBREDDIT_CACHE_TTL_SEC)
+  if (result.valid) {
+    const meta: StoredTeamMeta = {
+      name: result.team.name,
+      iconUrl: result.team.iconUrl,
+    }
+    await redis.hSet(TEAM_META_KEY, {[slug]: JSON.stringify(meta)})
+  }
+}
+
+/** Reads a user's saved subreddit team keyed by Reddit user ID. */
+export async function dbGetUserPickedTeam(
+  userId: string,
+): Promise<PickedTeam | null> {
+  const raw = await redis.get(userPickedTeamKey(userId))
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as Partial<PickedTeam>
+    if (
+      typeof parsed.slug !== 'string' ||
+      typeof parsed.name !== 'string' ||
+      typeof parsed.chosenAtMs !== 'number'
+    ) {
+      return null
+    }
+    const visuals = buildTeamVisuals(
+      parsed.slug,
+      parsed.name,
+      typeof parsed.iconUrl === 'string' ? parsed.iconUrl : null,
+    )
+    return {
+      slug: parsed.slug,
+      name: visuals.name,
+      iconUrl: visuals.iconUrl ?? null,
+      color: visuals.color,
+      accent: visuals.accent,
+      crestStyle: visuals.crestStyle,
+      chosenAtMs: parsed.chosenAtMs,
+    }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Saves or updates a user's subreddit team (keyed by userId), enforces the 24h
+ * team-change cooldown, and updates team member counts in Redis.
+ */
+export async function dbSetUserPickedTeam(
+  t3: T3,
+  userId: string,
+  username: string,
+  teamData: Omit<PickedTeam, 'chosenAtMs'>,
+  nowMs = Date.now(),
+): Promise<
+  | {ok: true; pickedTeam: PickedTeam; nextChangeAtMs: number}
+  | {ok: false; nextChangeAtMs: number}
+> {
+  const existing = await dbGetUserPickedTeam(userId)
+
+  if (existing && existing.slug !== teamData.slug) {
+    const nextChangeAtMs = existing.chosenAtMs + TEAM_CHANGE_COOLDOWN_MS
+    if (nowMs < nextChangeAtMs) {
+      return {ok: false, nextChangeAtMs}
+    }
+    const remaining = await redis.zIncrBy(TEAM_MEMBERS_KEY, existing.slug, -1)
+    if (remaining <= 0) {
+      await redis.zRem(TEAM_MEMBERS_KEY, [existing.slug])
+    }
+  }
+
+  const isSameTeam = existing !== null && existing.slug === teamData.slug
+  const chosenAtMs = isSameTeam ? existing.chosenAtMs : nowMs
+  const pickedTeam: PickedTeam = {
+    ...teamData,
+    chosenAtMs,
+  }
+
+  const meta: StoredTeamMeta = {
+    name: pickedTeam.name,
+    iconUrl: pickedTeam.iconUrl,
+  }
+
+  const tasks: Promise<unknown>[] = [
+    redis.set(userPickedTeamKey(userId), JSON.stringify(pickedTeam)),
+    redis.hSet(TEAM_META_KEY, {[pickedTeam.slug]: JSON.stringify(meta)}),
+    redis.hSet(userTeamsKey(t3), {[username]: pickedTeam.slug}),
+  ]
+
+  if (!isSameTeam) {
+    tasks.push(redis.zIncrBy(TEAM_MEMBERS_KEY, pickedTeam.slug, 1))
+  }
+
+  await Promise.all(tasks)
+
+  return {
+    ok: true,
+    pickedTeam,
+    nextChangeAtMs: chosenAtMs + TEAM_CHANGE_COOLDOWN_MS,
+  }
+}
+
+/** Returns popular player-picked teams (descending) merged with safe presets. */
+export async function dbGetTeamSuggestions(): Promise<TeamSuggestion[]> {
+  const popularRows = await redis.zRange(TEAM_MEMBERS_KEY, 0, 29, {
+    by: 'rank',
+    reverse: true,
+  })
+
+  const activePopular = popularRows.filter(row => row.score > 0)
+  const seen = new Set<string>(activePopular.map(r => r.member))
+
+  const presetItems: Array<{slug: string; defaultName: string}> = []
+  for (const rawName of PRESET_SUGGESTED_SUBREDDITS) {
+    const slug = normalizeSubredditInput(rawName)
+    if (!slug || seen.has(slug)) continue
+    seen.add(slug)
+    presetItems.push({slug, defaultName: `r/${rawName}`})
+  }
+
+  const allSlugs = [
+    ...activePopular.map(r => r.member),
+    ...presetItems.map(p => p.slug),
+  ]
+
+  const metaRaw =
+    allSlugs.length > 0 ? await redis.hMGet(TEAM_META_KEY, allSlugs) : []
+
+  const suggestions: TeamSuggestion[] = []
+  let idx = 0
+
+  for (const row of activePopular) {
+    const meta = parseTeamMeta(metaRaw[idx])
+    idx += 1
+    const visuals = buildTeamVisuals(
+      row.member,
+      meta?.name,
+      meta?.iconUrl ?? null,
+    )
+    suggestions.push({
+      slug: row.member,
+      name: visuals.name,
+      iconUrl: visuals.iconUrl ?? null,
+      color: visuals.color,
+      accent: visuals.accent,
+      crestStyle: visuals.crestStyle,
+      members: Math.max(0, Math.round(row.score)),
+      isPreset: false,
+    })
+  }
+
+  for (const preset of presetItems) {
+    const meta = parseTeamMeta(metaRaw[idx])
+    idx += 1
+    const visuals = buildTeamVisuals(
+      preset.slug,
+      meta?.name ?? preset.defaultName,
+      meta?.iconUrl ?? null,
+    )
+    suggestions.push({
+      slug: preset.slug,
+      name: visuals.name,
+      iconUrl: visuals.iconUrl ?? null,
+      color: visuals.color,
+      accent: visuals.accent,
+      crestStyle: visuals.crestStyle,
+      members: 0,
+      isPreset: true,
+    })
+  }
+
+  return suggestions
+}
+
+/** Matches a submitted team identifier against a valid subreddit slug. */
+export async function dbResolveTeam(
+  _t3: T3,
+  rawTeam: string,
+): Promise<TeamConfig | undefined> {
+  const slug = normalizeSubredditInput(rawTeam)
+  if (!slug) return undefined
+  const rawMeta = await redis.hGet(TEAM_META_KEY, slug)
+  const meta = parseTeamMeta(rawMeta)
+  return buildTeamVisuals(slug, meta?.name, meta?.iconUrl ?? null)
 }
 
 /** Persists the user's selected team in Redis for this post. */
@@ -128,7 +372,7 @@ export async function dbSetUserTeam(
 
 /**
  * Adds a completed shootout streak to the team total and user career total,
- * and updates the user's personal best if beaten.
+ * and updates personal best, total goals, and daily best sorted sets.
  */
 export async function dbRecordScore(
   t3: T3,
@@ -141,72 +385,219 @@ export async function dbRecordScore(
   isNewBest: boolean
   teamTotal: number
 }> {
-  const [teamTotal, userTotalGoals, prevBest] = await Promise.all([
-    redis.hIncrBy(teamTotalsKey(t3), teamId, streak),
-    redis.hIncrBy(userTotalsKey(t3), username, streak),
-    redis.zScore(playerBestKey(t3), username),
-    redis.hSet(userTeamsKey(t3), {[username]: teamId}),
-  ])
+  const todayKey = dailyBestKey(t3)
+  const [teamTotal, userTotalGoals, prevBest, prevDailyBest] =
+    await Promise.all([
+      redis.hIncrBy(teamTotalsKey(t3), teamId, streak),
+      redis.hIncrBy(userTotalsKey(t3), username, streak),
+      redis.zScore(playerBestKey(t3), username),
+      redis.zScore(todayKey, username),
+      redis.hSet(userTeamsKey(t3), {[username]: teamId}),
+    ])
 
   const isNewBest = prevBest === undefined || streak > prevBest
   const best = isNewBest ? streak : prevBest
+  const isNewDailyBest = prevDailyBest === undefined || streak > prevDailyBest
 
+  const zsetWrites: Promise<unknown>[] = [
+    redis.zAdd(playerTotalGoalsKey(t3), {
+      member: username,
+      score: userTotalGoals,
+    }),
+  ]
   if (isNewBest) {
-    await redis.zAdd(playerBestKey(t3), {member: username, score: streak})
+    zsetWrites.push(
+      redis.zAdd(playerBestKey(t3), {member: username, score: streak}),
+    )
   }
+  if (isNewDailyBest) {
+    zsetWrites.push(
+      redis
+        .zAdd(todayKey, {member: username, score: streak})
+        .then(() => redis.expire(todayKey, DAILY_BEST_TTL_SEC)),
+    )
+  }
+  await Promise.all(zsetWrites)
 
   return {best, userTotalGoals, isNewBest, teamTotal}
 }
 
-/** Fetches team standings, top 10 personal leaderboard, and current user summary. */
+type SortedSliceResult = {
+  rows: Array<{member: string; score: number}>
+  userRank: number | null
+  userScore: number | undefined
+}
+
+async function fetchSortedLeaderboardSlice(
+  key: string,
+  limit: number,
+  username: string | undefined,
+): Promise<SortedSliceResult> {
+  const [rows, totalCount, ascRank, userScore] = await Promise.all([
+    redis.zRange(key, 0, limit - 1, {by: 'rank', reverse: true}),
+    redis.zCard(key),
+    username ? redis.zRank(key, username) : Promise.resolve(undefined),
+    username ? redis.zScore(key, username) : Promise.resolve(undefined),
+  ])
+
+  const userRank =
+    totalCount > 0 && ascRank !== undefined ? totalCount - ascRank : null
+  return {rows, userRank, userScore}
+}
+
+/**
+ * Fetches team standings (only teams that actually exist in the game),
+ * top 20 maximum-goals & total-goals leaderboards, today's top 10,
+ * and current user summary.
+ */
 export async function dbGetLeaderboard(
   t3: T3,
+  userId: string | undefined,
   username: string | undefined,
-  postData: JsonObject | undefined,
+  _postData: JsonObject | undefined,
 ): Promise<LeaderboardRsp> {
-  const [teams, totals, topRows, selectedTeamId, userBest, userTotalStr] =
-    await Promise.all([
-      dbGetPostTeams(t3, postData),
-      redis.hGetAll(teamTotalsKey(t3)),
-      redis.zRange(playerBestKey(t3), 0, 9, {by: 'rank', reverse: true}),
-      username
-        ? redis.hGet(userTeamsKey(t3), username)
-        : Promise.resolve(undefined),
-      username
-        ? redis.zScore(playerBestKey(t3), username)
-        : Promise.resolve(undefined),
-      username
-        ? redis.hGet(userTotalsKey(t3), username)
-        : Promise.resolve(undefined),
-    ])
+  const todayKey = dailyBestKey(t3)
+  const [
+    totals,
+    topMemberRows,
+    maxSlice,
+    totalSliceInitial,
+    dailySlice,
+    pickedTeam,
+    legacySelectedTeamId,
+    userTotalStr,
+  ] = await Promise.all([
+    redis.hGetAll(teamTotalsKey(t3)),
+    redis.zRange(TEAM_MEMBERS_KEY, 0, 19, {by: 'rank', reverse: true}),
+    fetchSortedLeaderboardSlice(playerBestKey(t3), TOP_PLAYERS_LIMIT, username),
+    fetchSortedLeaderboardSlice(
+      playerTotalGoalsKey(t3),
+      TOP_PLAYERS_LIMIT,
+      username,
+    ),
+    fetchSortedLeaderboardSlice(todayKey, DAILY_TOP_PLAYERS_LIMIT, username),
+    userId ? dbGetUserPickedTeam(userId) : Promise.resolve(null),
+    username
+      ? redis.hGet(userTeamsKey(t3), username)
+      : Promise.resolve(undefined),
+    username
+      ? redis.hGet(userTotalsKey(t3), username)
+      : Promise.resolve(undefined),
+  ])
 
-  const teamByPlayer =
-    topRows.length > 0
-      ? await redis.hMGet(
-          userTeamsKey(t3),
-          topRows.map(row => row.member),
-        )
+  // Backfill total-goals sorted set once if legacy user_totals hash exists.
+  let totalSlice = totalSliceInitial
+  if (totalSlice.rows.length === 0 && maxSlice.rows.length > 0) {
+    const legacyTotals = await redis.hGetAll(userTotalsKey(t3))
+    const membersToSeed = Object.entries(legacyTotals)
+      .map(([member, val]) => ({member, score: Number(val) || 0}))
+      .filter(item => item.score > 0)
+    if (membersToSeed.length > 0) {
+      await redis.zAdd(playerTotalGoalsKey(t3), ...membersToSeed)
+      totalSlice = await fetchSortedLeaderboardSlice(
+        playerTotalGoalsKey(t3),
+        TOP_PLAYERS_LIMIT,
+        username,
+      )
+    }
+  }
+
+  const allPlayerNames = [
+    ...new Set([
+      ...maxSlice.rows.map(r => r.member),
+      ...totalSlice.rows.map(r => r.member),
+      ...dailySlice.rows.map(r => r.member),
+    ]),
+  ]
+  const teamValues =
+    allPlayerNames.length > 0
+      ? await redis.hMGet(userTeamsKey(t3), allPlayerNames)
       : []
+  const teamByPlayerName = new Map<string, string | null>()
+  allPlayerNames.forEach((name, idx) => {
+    teamByPlayerName.set(name, teamValues[idx] ?? null)
+  })
 
-  const teamStandings: TeamStanding[] = teams.map(team => ({
-    ...team,
-    goals: Math.max(0, Number(totals[team.id] ?? 0) || 0),
-  }))
+  const memberCountBySlug = new Map<string, number>()
+  for (const row of topMemberRows) {
+    if (row.score > 0) {
+      memberCountBySlug.set(row.member, Math.round(row.score))
+    }
+  }
 
-  const players: LeaderboardEntry[] = topRows.map((row, idx) => ({
-    username: row.member,
-    best: row.score,
-    teamId: teamByPlayer[idx] ?? null,
-  }))
+  // Only include teams that are actually in the game (scored, picked, or have members).
+  const slugSet = new Set<string>()
+  for (const slug of Object.keys(totals)) {
+    slugSet.add(slug)
+  }
+  if (pickedTeam) {
+    slugSet.add(pickedTeam.slug)
+  }
+  for (const row of topMemberRows) {
+    if (row.score > 0) slugSet.add(row.member)
+  }
+
+  const allSlugs = [...slugSet]
+  const metaRaw =
+    allSlugs.length > 0 ? await redis.hMGet(TEAM_META_KEY, allSlugs) : []
+
+  const teamStandings: TeamStanding[] = allSlugs.map((slug, idx) => {
+    const meta = parseTeamMeta(metaRaw[idx])
+    const presetDefault = DEFAULT_TEAMS.find(t => t.id === slug)
+    const displayName =
+      pickedTeam && pickedTeam.slug === slug
+        ? pickedTeam.name
+        : (meta?.name ?? presetDefault?.name)
+    const iconUrl =
+      pickedTeam && pickedTeam.slug === slug
+        ? pickedTeam.iconUrl
+        : (meta?.iconUrl ?? null)
+    const visuals = buildTeamVisuals(slug, displayName, iconUrl)
+    return {
+      ...visuals,
+      goals: Math.max(0, Number(totals[slug] ?? 0) || 0),
+      members: memberCountBySlug.get(slug) ?? 0,
+    }
+  })
+
+  teamStandings.sort((a, b) => {
+    if (b.goals !== a.goals) return b.goals - a.goals
+    if ((b.members ?? 0) !== (a.members ?? 0)) {
+      return (b.members ?? 0) - (a.members ?? 0)
+    }
+    return a.name.localeCompare(b.name)
+  })
+
+  const toEntries = (
+    rows: readonly {member: string; score: number}[],
+  ): LeaderboardEntry[] =>
+    rows.map(row => ({
+      username: row.member,
+      best: row.score,
+      teamId: teamByPlayerName.get(row.member) ?? null,
+    }))
+
+  const selectedTeamId = pickedTeam?.slug ?? legacySelectedTeamId ?? null
+  const nextChangeAtMs = pickedTeam
+    ? pickedTeam.chosenAtMs + TEAM_CHANGE_COOLDOWN_MS
+    : null
 
   return {
     teams: teamStandings,
-    players,
+    players: toEntries(maxSlice.rows),
+    totalGoalsPlayers: toEntries(totalSlice.rows),
+    dailyPlayers: toEntries(dailySlice.rows),
     user: {
       username: username ?? null,
-      selectedTeamId: selectedTeamId ?? null,
-      best: userBest ?? 0,
+      selectedTeamId,
+      pickedTeam,
+      nextChangeAtMs,
+      best: maxSlice.userScore ?? 0,
       totalGoals: Math.max(0, Number(userTotalStr ?? 0) || 0),
+      rank: maxSlice.userRank,
+      totalGoalsRank: totalSlice.userRank,
+      dailyBest: dailySlice.userScore ?? 0,
+      dailyRank: dailySlice.userRank,
     },
     updatedAtMs: Date.now(),
   }

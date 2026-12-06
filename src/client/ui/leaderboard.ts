@@ -1,102 +1,75 @@
 import {
+  buildTeamVisuals,
   formatFullGoals,
   type LeaderboardEntry,
   type TeamConfig,
   type TeamStanding,
 } from '../../shared/api.ts'
-import {createCrestElement} from '../game/crests.ts'
+import {createTeamBadgeElement} from '../game/crests.ts'
 
 export type MatchPair = {
   teamA: TeamStanding
   teamB: TeamStanding
 }
 
-/** Builds the two matchup cards covering all 4 post teams. */
-export function buildMatchPairs(teams: readonly TeamStanding[]): MatchPair[] {
-  const pairs: MatchPair[] = []
-  if (teams[0] && teams[1]) {
-    pairs.push({teamA: teams[0], teamB: teams[1]})
-  }
-  if (teams[2] && teams[3]) {
-    pairs.push({teamA: teams[2], teamB: teams[3]})
-  }
-  return pairs
+/** Builds a matchup pairing your team against a background keeper for the pitch engine. */
+export function buildPrimaryMatchPair(
+  yourTeam: TeamStanding,
+  teams: readonly TeamStanding[],
+): MatchPair {
+  const rival =
+    teams.find(t => t.id !== yourTeam.id) ??
+    ({
+      ...buildTeamVisuals(yourTeam.id === 'gaming' ? 'memes' : 'gaming'),
+      goals: 0,
+    } satisfies TeamStanding)
+
+  return {teamA: yourTeam, teamB: rival}
 }
 
-/** Renders the diagonal-split match cards inside the Game Menu Play tab. */
-export function renderMatchCards(
+/** Renders the Play button card inside the Game Menu Play tab (no vs matchup). */
+export function renderPlayButtonCard(
   container: HTMLElement,
-  teams: readonly TeamStanding[],
-  onPlayMatch: (pair: MatchPair) => void,
+  yourTeam: TeamStanding,
+  isLoggedIn: boolean,
+  onPlay: () => void,
 ): void {
   container.replaceChildren()
-  const pairs = buildMatchPairs(teams)
 
-  for (const pair of pairs) {
-    const card = document.createElement('div')
-    card.className = 'match-card'
+  const btn = document.createElement('button')
+  btn.type = 'button'
+  btn.className = 'play-solo-btn'
+  btn.style.background = yourTeam.color
+  btn.setAttribute('aria-label', 'Play Pawnalty shootout')
+  btn.addEventListener('click', onPlay)
 
-    const bar = document.createElement('button')
-    bar.type = 'button'
-    bar.className = 'match-bar'
-    bar.setAttribute(
-      'aria-label',
-      `Play ${pair.teamA.name} versus ${pair.teamB.name}`,
-    )
-    bar.addEventListener('click', () => onPlayMatch(pair))
+  const left = document.createElement('div')
+  left.className = 'play-solo-left'
 
-    const leftHalf = document.createElement('div')
-    leftHalf.className = 'match-half-left'
-    leftHalf.style.background = pair.teamA.color
+  const crestBox = document.createElement('div')
+  crestBox.className = 'crest-square'
+  crestBox.append(createTeamBadgeElement(yourTeam, 34))
 
-    const rightHalf = document.createElement('div')
-    rightHalf.className = 'match-half-right'
-    rightHalf.style.background = pair.teamB.color
+  const meta = document.createElement('div')
+  meta.className = 'play-solo-meta'
+  const title = document.createElement('span')
+  title.className = 'play-solo-title'
+  title.textContent = isLoggedIn ? yourTeam.name : 'Quick shootout'
+  const sub = document.createElement('span')
+  sub.className = 'play-solo-sub'
+  sub.textContent = isLoggedIn
+    ? `${formatFullGoals(yourTeam.goals)} team goals`
+    : 'Guest mode'
+  meta.append(title, sub)
 
-    const seam = document.createElement('div')
-    seam.className = 'match-diagonal-seam'
+  left.append(crestBox, meta)
 
-    const leftCrestBox = document.createElement('div')
-    leftCrestBox.className = 'crest-square'
-    leftCrestBox.append(createCrestElement(pair.teamA, 34))
+  const playPill = document.createElement('span')
+  playPill.className = 'play-pill-btn'
+  playPill.textContent = 'Play'
 
-    const playPill = document.createElement('span')
-    playPill.className = 'play-pill-btn'
-    playPill.textContent = 'Play'
-
-    const rightCrestBox = document.createElement('div')
-    rightCrestBox.className = 'crest-square'
-    rightCrestBox.append(createCrestElement(pair.teamB, 34))
-
-    bar.append(leftHalf, rightHalf, seam, leftCrestBox, playPill, rightCrestBox)
-
-    const metaRow = document.createElement('div')
-    metaRow.className = 'match-meta-row'
-
-    const leftMeta = document.createElement('div')
-    leftMeta.className = 'match-side-meta'
-    const leftName = document.createElement('span')
-    leftName.className = 'match-team-name'
-    leftName.textContent = pair.teamA.name
-    const leftGoals = document.createElement('span')
-    leftGoals.className = 'match-team-goals'
-    leftGoals.textContent = formatFullGoals(pair.teamA.goals)
-    leftMeta.append(leftName, leftGoals)
-
-    const rightMeta = document.createElement('div')
-    rightMeta.className = 'match-side-meta is-right'
-    const rightName = document.createElement('span')
-    rightName.className = 'match-team-name'
-    rightName.textContent = pair.teamB.name
-    const rightGoals = document.createElement('span')
-    rightGoals.className = 'match-team-goals'
-    rightGoals.textContent = formatFullGoals(pair.teamB.goals)
-    rightMeta.append(rightName, rightGoals)
-
-    metaRow.append(leftMeta, rightMeta)
-    card.append(bar, metaRow)
-    container.append(card)
-  }
+  btn.append(left, playPill)
+  container.append(btn)
 }
 
 /** Renders the Standings tab rows with pale blue rank pill on your team's row. */
@@ -104,8 +77,17 @@ export function renderStandingsRows(
   container: HTMLElement,
   teams: readonly TeamStanding[],
   selectedTeamId: string | null,
+  emptyMessage = 'No subreddit teams on the board yet — kick off!',
 ): void {
   container.replaceChildren()
+  if (teams.length === 0) {
+    const empty = document.createElement('p')
+    empty.className = 'empty-state'
+    empty.textContent = emptyMessage
+    container.append(empty)
+    return
+  }
+
   const sorted = [...teams].sort((a, b) => b.goals - a.goals)
 
   sorted.forEach((team, idx) => {
@@ -119,7 +101,7 @@ export function renderStandingsRows(
 
     const crestBox = document.createElement('div')
     crestBox.className = 'crest-square is-sm'
-    crestBox.append(createCrestElement(team, 28))
+    crestBox.append(createTeamBadgeElement(team, 28))
 
     const name = document.createElement('span')
     name.className = 'standings-team-name'
@@ -134,60 +116,154 @@ export function renderStandingsRows(
   })
 }
 
-/** Renders the Top 10 personal best streak leaderboard inside the Results tab. */
+function createLeaderboardPlayerRow(
+  player: LeaderboardEntry,
+  rankNumber: number,
+  teamMap: ReadonlyMap<string, TeamConfig>,
+  isSelf: boolean,
+): HTMLDivElement {
+  const row = document.createElement('div')
+  row.className = `player-row${isSelf ? ' is-self' : ''}`
+
+  const rank = document.createElement('span')
+  rank.className = 'player-rank'
+  rank.textContent =
+    rankNumber === 1
+      ? '🥇'
+      : rankNumber === 2
+        ? '🥈'
+        : rankNumber === 3
+          ? '🥉'
+          : `#${rankNumber}`
+
+  const dot = document.createElement('span')
+  dot.className = 'player-team-dot'
+  const team = player.teamId
+    ? (teamMap.get(player.teamId) ?? buildTeamVisuals(player.teamId))
+    : undefined
+  dot.style.background = team?.color ?? '#94a3b8'
+  if (team) dot.title = team.name
+
+  const name = document.createElement('span')
+  name.className = 'player-name'
+  name.textContent = `u/${player.username}`
+
+  const score = document.createElement('span')
+  score.className = 'player-score'
+  score.textContent = `${player.best}`
+
+  row.append(rank, dot, name, score)
+  return row
+}
+
+function createEllipsisRow(): HTMLDivElement {
+  const row = document.createElement('div')
+  row.className = 'player-ellipsis-row'
+  row.textContent = '...'
+  row.setAttribute('aria-hidden', 'true')
+  return row
+}
+
+/**
+ * Renders the Top 20 personal best streak leaderboard inside the Results tab.
+ * When the current user ranks outside the Top 20, shows `...`, their rank row, and `...`.
+ */
 export function renderPersonalLeaderboard(
   container: HTMLElement,
   players: readonly LeaderboardEntry[],
   teams: readonly TeamConfig[],
-  currentUsername: string | null,
+  opts: {
+    currentUsername: string | null
+    currentUserRank: number | null
+    currentUserBest: number
+    currentUserTeamId: string | null
+    emptyMessage?: string
+  },
 ): void {
   container.replaceChildren()
 
   if (players.length === 0) {
     const empty = document.createElement('p')
     empty.className = 'empty-state'
-    empty.textContent = 'No streaks posted yet — tap Play to kick off!'
+    empty.textContent =
+      opts.emptyMessage ?? 'No streaks posted yet — tap Play to kick off!'
     container.append(empty)
     return
   }
 
   const teamMap = new Map(teams.map(t => [t.id, t]))
+  let userInTopList = false
 
   players.forEach((player, idx) => {
-    const row = document.createElement('div')
     const isSelf =
-      currentUsername !== null &&
-      player.username.toLowerCase() === currentUsername.toLowerCase()
-    row.className = `player-row${isSelf ? ' is-self' : ''}`
-
-    const rank = document.createElement('span')
-    rank.className = 'player-rank'
-    rank.textContent =
-      idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`
-
-    const dot = document.createElement('span')
-    dot.className = 'player-team-dot'
-    const team = player.teamId ? teamMap.get(player.teamId) : undefined
-    dot.style.background = team?.color ?? '#94a3b8'
-    if (team) dot.title = team.name
-
-    const name = document.createElement('span')
-    name.className = 'player-name'
-    name.textContent = `u/${player.username}`
-
-    const score = document.createElement('span')
-    score.className = 'player-score'
-    score.textContent = `${player.best}`
-
-    row.append(rank, dot, name, score)
-    container.append(row)
+      opts.currentUsername !== null &&
+      player.username.toLowerCase() === opts.currentUsername.toLowerCase()
+    if (isSelf) userInTopList = true
+    container.append(
+      createLeaderboardPlayerRow(player, idx + 1, teamMap, isSelf),
+    )
   })
+
+  if (
+    !userInTopList &&
+    opts.currentUsername !== null &&
+    opts.currentUserRank !== null &&
+    opts.currentUserRank > players.length
+  ) {
+    container.append(createEllipsisRow())
+    container.append(
+      createLeaderboardPlayerRow(
+        {
+          username: opts.currentUsername,
+          best: opts.currentUserBest,
+          teamId: opts.currentUserTeamId,
+        },
+        opts.currentUserRank,
+        teamMap,
+        true,
+      ),
+    )
+    container.append(createEllipsisRow())
+  }
 }
 
-/** Formats epoch milliseconds into `Updated HH:MM`. */
-export function formatUpdatedTime(tsMs: number): string {
-  const date = new Date(tsMs)
-  const hh = `${date.getHours()}`.padStart(2, '0')
-  const mm = `${date.getMinutes()}`.padStart(2, '0')
-  return `Updated ${hh}:${mm}`
+/** Renders a shimmering skeleton placeholder for the Play card during initial load. */
+export function renderPlaySkeleton(container: HTMLElement): void {
+  const card = document.createElement('div')
+  card.className = 'skeleton-play-card'
+  card.setAttribute('aria-hidden', 'true')
+
+  const left = document.createElement('div')
+  left.className = 'skeleton-play-left'
+
+  const crest = document.createElement('div')
+  crest.className = 'skeleton-play-crest skeleton-shimmer'
+
+  const lines = document.createElement('div')
+  lines.style.flex = '1'
+  const lineTop = document.createElement('div')
+  lineTop.className = 'skeleton-line is-short skeleton-shimmer'
+  const lineBot = document.createElement('div')
+  lineBot.className = 'skeleton-line is-med skeleton-shimmer'
+  lines.append(lineTop, lineBot)
+
+  left.append(crest, lines)
+
+  const pill = document.createElement('div')
+  pill.className = 'skeleton-play-pill skeleton-shimmer'
+
+  card.append(left, pill)
+  container.replaceChildren(card)
+}
+
+/** Renders shimmering skeleton list rows during initial load. */
+export function renderRowsSkeleton(container: HTMLElement, count = 4): void {
+  const nodes: HTMLElement[] = []
+  for (let i = 0; i < count; i++) {
+    const row = document.createElement('div')
+    row.className = 'skeleton-row skeleton-shimmer'
+    row.setAttribute('aria-hidden', 'true')
+    nodes.push(row)
+  }
+  container.replaceChildren(...nodes)
 }

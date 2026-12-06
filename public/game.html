@@ -12,8 +12,30 @@
   </head>
   <body>
     <main class="app-shell">
+      <div class="stadium-backdrop" aria-hidden="true">
+        <canvas id="stadium-bg-canvas"></canvas>
+      </div>
+
+      <aside
+        id="desktop-standings-panel"
+        class="side-panel"
+        aria-label="Team standings"
+      >
+        <div class="side-panel-header">
+          <div class="side-panel-title-wrap">
+            <h2 class="side-panel-title">Team standings</h2>
+            <span class="side-panel-sub">Top subreddits by total goals</span>
+          </div>
+        </div>
+        <div class="standings-cols side-panel-cols">
+          <span>Subreddit</span>
+          <span>Goals</span>
+        </div>
+        <div id="side-standings-list" class="side-panel-body"></div>
+      </aside>
+
       <div class="stage-frame">
-        <!-- 2 & 11. GAME MENU (Modal Sheet: Results | Play | Standings) -->
+        <!-- GAME MENU (Modal Sheet: Results | Play | Standings) -->
         <section id="screen-menu" class="screen">
           <header class="menu-header-wrap">
             <canvas id="menu-header-canvas"></canvas>
@@ -40,6 +62,32 @@
           <div class="menu-body">
             <!-- PLAY TAB -->
             <div id="panel-play" class="menu-tab-panel">
+              <div id="menu-error-row" class="menu-error-banner hidden">
+                <span id="menu-error-text">Unable to load match data.</span>
+                <button
+                  id="menu-retry-btn"
+                  type="button"
+                  class="retry-pill-btn"
+                >
+                  Retry
+                </button>
+              </div>
+
+              <div id="menu-team-card" class="your-team-card">
+                <div id="menu-team-badge" class="your-team-badge"></div>
+                <div class="your-team-info">
+                  <span id="menu-team-label" class="your-team-label"></span>
+                  <span id="menu-team-name" class="your-team-name"></span>
+                </div>
+                <button
+                  id="menu-change-team-btn"
+                  type="button"
+                  class="change-team-btn hidden"
+                >
+                  Change team
+                </button>
+              </div>
+
               <div id="play-info-row" class="info-banner">
                 <svg
                   class="info-trophy"
@@ -71,8 +119,8 @@
                   />
                 </svg>
                 <span
-                  >Pick a subreddit and rack up goals before the day ends. Watch
-                  out, the keeper is quick!</span
+                  >Score goals for your subreddit before the keeper stops
+                  you!</span
                 >
                 <button
                   id="dismiss-play-info"
@@ -86,12 +134,9 @@
 
               <div
                 class="section-header-row"
-                style="margin-top: 12px; margin-bottom: 10px;"
+                style="margin-top: 10px; margin-bottom: 8px;"
               >
                 <h2 class="section-title">Play a match</h2>
-                <span id="play-updated" class="updated-label"
-                  >Updated --:--</span
-                >
               </div>
 
               <div id="match-cards-list" class="match-list"></div>
@@ -135,9 +180,6 @@
                 style="margin-top: 12px; margin-bottom: 10px;"
               >
                 <h2 class="section-title">Standings</h2>
-                <span id="standings-updated" class="updated-label"
-                  >Updated --:--</span
-                >
               </div>
 
               <div class="standings-cols" style="margin-bottom: 6px;">
@@ -150,45 +192,127 @@
             <!-- RESULTS TAB -->
             <div id="panel-results" class="menu-tab-panel hidden">
               <div class="results-summary" style="margin-bottom: 14px;">
-                <div class="results-stat-card">
+                <button
+                  id="results-mode-total"
+                  type="button"
+                  class="results-stat-card is-active"
+                  aria-pressed="true"
+                >
                   <span id="menu-res-total" class="results-stat-val">0</span>
                   <span class="results-stat-lbl">Total goals</span>
-                </div>
-                <div class="results-stat-card">
-                  <span id="menu-res-best" class="results-stat-val">0</span>
-                  <span class="results-stat-lbl">Best game</span>
-                </div>
-              </div>
-
-              <div class="section-header-row" style="margin-bottom: 8px;">
-                <h2 class="section-title">Top 10 players</h2>
-                <span id="results-updated" class="updated-label"
-                  >Updated --:--</span
+                </button>
+                <button
+                  id="results-mode-max"
+                  type="button"
+                  class="results-stat-card"
+                  aria-pressed="false"
                 >
+                  <span id="menu-res-best" class="results-stat-val">0</span>
+                  <span class="results-stat-lbl">Maximum goals</span>
+                </button>
               </div>
 
-              <div id="results-player-list" class="player-list"></div>
+              <div class="section-header-row" style="margin-bottom: 6px;">
+                <h2 id="results-list-heading" class="section-title">
+                  Total goals
+                </h2>
+              </div>
+              <div id="results-total-list" class="player-list"></div>
+              <div id="results-max-list" class="player-list hidden"></div>
             </div>
           </div>
         </section>
 
-        <!-- 3. JOIN YOUR TEAM SCREEN -->
-        <section id="screen-join" class="screen join-screen hidden">
-          <div class="join-progress-track">
-            <div id="join-progress-fill" class="join-progress-fill"></div>
-          </div>
-          <canvas id="join-bg-canvas"></canvas>
+        <!-- TEAM PICKER SCREEN (First-time required pick & Change team) -->
+        <section id="screen-picker" class="screen picker-screen hidden">
+          <canvas id="picker-bg-canvas"></canvas>
 
-          <div class="join-content">
-            <h1 id="join-title" class="join-title">Join your subreddit</h1>
-            <div id="join-tiles-row" class="join-tiles-row"></div>
-            <button id="join-back-btn" type="button" class="join-back-btn">
-              ‹ Back
-            </button>
+          <div class="picker-content">
+            <div class="picker-top-bar">
+              <button
+                id="picker-back-btn"
+                type="button"
+                class="picker-back-btn hidden"
+              >
+                ‹ Back
+              </button>
+              <h1 id="picker-prompt" class="picker-title">
+                Which subreddit are you playing for?
+              </h1>
+            </div>
+
+            <div id="picker-cooldown-note" class="picker-cooldown hidden"></div>
+
+            <div class="picker-search-wrap">
+              <span class="picker-prefix" aria-hidden="true">r/</span>
+              <input
+                id="picker-input"
+                type="text"
+                class="picker-input"
+                placeholder="Type a subreddit (e.g. cricket)"
+                autocomplete="off"
+                autocapitalize="none"
+                spellcheck="false"
+                maxlength="28"
+                aria-label="Subreddit name"
+              >
+              <button
+                id="picker-clear-btn"
+                type="button"
+                class="picker-clear-btn hidden"
+                aria-label="Clear input"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div id="picker-lookup-box" class="picker-lookup-box hidden">
+              <div id="picker-preview-row" class="picker-preview-row hidden">
+                <div id="picker-preview-badge" class="crest-square"></div>
+                <div class="picker-preview-meta">
+                  <span id="picker-preview-name" class="picker-preview-name"
+                    >r/subreddit</span
+                  >
+                  <span id="picker-preview-sub" class="picker-preview-sub"
+                    >Ready to play</span
+                  >
+                </div>
+                <button
+                  id="picker-confirm-btn"
+                  type="button"
+                  class="picker-confirm-btn"
+                >
+                  Confirm
+                </button>
+              </div>
+
+              <div id="picker-status-row" class="picker-status-row hidden">
+                <span id="picker-status-text" class="picker-status-text"
+                  >Checking...</span
+                >
+                <button
+                  id="picker-retry-btn"
+                  type="button"
+                  class="retry-pill-btn hidden"
+                >
+                  Retry
+                </button>
+              </div>
+            </div>
+
+            <div class="picker-suggestions-wrap">
+              <div class="picker-suggestions-head">
+                <span id="picker-suggestions-title">Suggested subreddits</span>
+              </div>
+              <div
+                id="picker-suggestions-list"
+                class="picker-suggestions-list"
+              ></div>
+            </div>
           </div>
         </section>
 
-        <!-- 4-10. PLAY SCREEN & GAME OVER OVERLAY -->
+        <!-- PLAY SCREEN & GAME OVER OVERLAY -->
         <section id="screen-play" class="screen play-screen hidden">
           <div class="play-top-controls">
             <button
@@ -210,6 +334,18 @@
           <canvas id="pitch-canvas" aria-label="Pawnalty pitch"></canvas>
 
           <div id="gameover-overlay" class="gameover-overlay hidden">
+            <div id="go-team-pill" class="go-team-pill">
+              <div id="go-team-badge" class="go-team-badge"></div>
+              <span id="go-team-name" class="go-team-name">r/memes</span>
+              <button
+                id="go-change-team-btn"
+                type="button"
+                class="go-change-team-btn hidden"
+              >
+                Change team
+              </button>
+            </div>
+
             <div class="go-stats-cols">
               <div>
                 <span class="go-stat-label">Total goals</span>
@@ -263,6 +399,24 @@
           </footer>
         </section>
       </div>
+
+      <aside
+        id="desktop-daily-panel"
+        class="side-panel"
+        aria-label="Today's top players"
+      >
+        <div class="side-panel-header">
+          <div class="side-panel-title-wrap">
+            <h2 class="side-panel-title">Today's top players</h2>
+            <span class="side-panel-sub">Best single run today</span>
+          </div>
+        </div>
+        <div class="standings-cols side-panel-cols">
+          <span>Player</span>
+          <span>Best</span>
+        </div>
+        <div id="side-daily-list" class="side-panel-body"></div>
+      </aside>
     </main>
     <script src="game.js" type="module"></script>
   </body>

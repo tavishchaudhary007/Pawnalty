@@ -84,6 +84,14 @@ Devvit will:
 2. Upload your app and install it onto your private test subreddit.
 3. Print the Reddit URL in the terminal. Open it in your browser or Reddit mobile app, create or open the Pawnalty post (or use the subreddit `...` menu → **[Pawnalty] New Match Post** to customize the 4 subreddits), tap the Launch Banner, join a subreddit, and play!
 
+### 5. Optional Local Browser Preview (No Devvit Login Needed)
+
+To preview and play the game directly on your PC at `http://127.0.0.1:4176/?w=397&h=459` with an in-memory leaderboard:
+
+```powershell
+npm run preview
+```
+
 ---
 
 ## Project Structure
@@ -125,11 +133,12 @@ Devvit will:
 
 ## Useful Commands
 
-| Command            | Description                                                    |
-| :----------------- | :------------------------------------------------------------- |
-| `npm run playtest` | Watch changes & live-reload on your Reddit playtest subreddit  |
-| `npm run build`    | Bundle minified client (`public/`) and server (`dist/server/`) |
-| `npm test`         | Run TypeScript check, Biome linter, Node unit tests, and build |
-| `npm run format`   | Auto-format and fix Biome lint issues                          |
-| `npm run clean`    | Remove generated `dist/` and `public/*.js*` bundles            |
-| `npm run publish`  | Clean, build, and submit app for Reddit review                 |
+| Command            | Description                                                       |
+| :----------------- | :---------------------------------------------------------------- |
+| `npm run playtest` | Watch changes & live-reload on your Reddit playtest subreddit     |
+| `npm run preview`  | Run local browser preview at `http://127.0.0.1:4176/?w=397&h=459` |
+| `npm run build`    | Bundle minified client (`public/`) and server (`dist/server/`)    |
+| `npm test`         | Run TypeScript check, Biome linter, Node unit tests, and build    |
+| `npm run format`   | Auto-format and fix Biome lint issues                             |
+| `npm run clean`    | Remove generated `dist/` and `public/*.js*` bundles               |
+| `npm run publish`  | Clean, build, and submit app for Reddit review                    |

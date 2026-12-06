@@ -1,11 +1,14 @@
 import type {TeamStanding} from '../../shared/api.ts'
 import type {SoundEffects} from './audio.ts'
-import {drawFourPointSparkle, drawRoundCrest} from './crests.ts'
+import {
+  drawFourPointSparkle,
+  drawRoundCrest,
+  preloadTeamLogo,
+} from './crests.ts'
 import {
   analyzeSwipe,
   clamp,
-  getKeeperDifficulty,
-  type KeeperDifficulty,
+  getKeeperPatrolSpeed,
   OVER_BAR_POWER,
   type SwipePoint,
 } from './difficulty.ts'
@@ -17,6 +20,11 @@ import {
   type KeeperMood,
   type KeeperPose,
 } from './dogs.ts'
+import {
+  createMilestoneParade,
+  drawMilestoneParade,
+  type MilestoneParade,
+} from './parade.ts'
 
 export const STAGE_W = 390
 export const STAGE_H = 660
@@ -28,12 +36,13 @@ const GOAL_HALF_WIDTH = 1.0
 const CROSSBAR_Z = 1.0
 const BALL_RADIUS_W = 0.084
 const POST_THICKNESS_W = 0.055
-const GLOVE_REACH_OFFSET = 0.23
 const FOREGROUND_BALL_R = 46
 
 // Straight-on level camera framed tightly on the goalpost at mid-goal height.
 const CAMERA_HEIGHT_Z = 0.52
 const GOAL_HALF_WIDTH_PX = 188
+const KEEPER_HEIGHT_SCALE = 1.85
+const KEEPER_PATROL_MAX_WX = 0.56
 
 export type CameraView = {
   stageH: number
@@ -128,6 +137,7 @@ type NetBallDot = {
   wz: number
   pendingUntil?: number
   crestDelay?: number
+  soundPlayed?: boolean
 }
 
 type NetNode = {
@@ -188,6 +198,7 @@ export class PenaltyGameEngine {
   private streak = 0
   private phaseTimer = 0
   private shakeTimer = 0
+  private shakeDuration = 0.28
   private shakeStrength = 0
   private postVibration = 0
   private saveFlashAlpha = 0
@@ -200,15 +211,18 @@ export class PenaltyGameEngine {
   private goalBadgeWz = 0.65
   private crowdCheerTimer = 0
   private catchShakeTimer = 0
+  private catchShakeDuration = 0.86
   private crestConvertElapsed = -1
+  private newHighScoreAchieved = false
+  private newHighScoreScrollElapsed = 0
   private netBulgeTimer = 0
   private netBulgeCenter = {wx: 0, wz: 0.5}
   private gameOverFade = 0
   private endReason: RoundEndReason = 'Saved by the keeper!'
 
-  private difficulty: KeeperDifficulty = getKeeperDifficulty(0)
   private ball: BallState = createIdleBall()
   private keeper: KeeperState = createIdleKeeper()
+  private keeperPatrolPhase = 0
 
   private activePointerId: number | null = null
   private pressStartTs = 0
@@ -221,6 +235,7 @@ export class PenaltyGameEngine {
   private netNodes: NetNode[]
   private readonly netDots: NetBallDot[] = []
   private readonly bursts: BurstItem[] = []
+  private readonly milestoneParades: MilestoneParade[] = []
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -251,8 +266,13 @@ export class PenaltyGameEngine {
     this.yourTeam = opts.yourTeam
     this.rivalTeam = opts.rivalTeam
     this.previousBest = opts.previousBest
+    preloadTeamLogo(opts.yourTeam.iconUrl)
+    preloadTeamLogo(opts.rivalTeam.iconUrl)
 
     this.streak = 0
+    this.shakeTimer = 0
+    this.shakeDuration = 0.28
+    this.shakeStrength = 0
     this.saveFlashAlpha = 0
     this.saveFlashBurstFired = false
     this.starburstTimer = 0
@@ -262,11 +282,16 @@ export class PenaltyGameEngine {
     this.goalBadgeWz = 0.65
     this.crowdCheerTimer = 0
     this.catchShakeTimer = 0
+    this.catchShakeDuration = 0.86
     this.crestConvertElapsed = -1
+    this.newHighScoreAchieved = false
+    this.newHighScoreScrollElapsed = 0
     this.netBulgeTimer = 0
     this.gameOverFade = 0
+    this.keeperPatrolPhase = 0
     this.netDots.length = 0
     this.bursts.length = 0
+    this.milestoneParades.length = 0
     this.resetNet()
     this.resetForNextKick()
 
@@ -334,24 +359,26 @@ export class PenaltyGameEngine {
     const tick = (now: number) => {
       const dt = Math.min((now - this.lastTs) / 1000, 0.05)
       this.lastTs = now
-      this.update(dt, now / 1000)
+      this.update(dt)
       this.render(now / 1000)
       this.rafId = requestAnimationFrame(tick)
     }
     this.rafId = requestAnimationFrame(tick)
   }
 
-  private resetForNextKick(): void {
+  private resetForNextKick(preserveGoalReaction = false): void {
     this.phase = 'ready'
     this.phaseTimer = 0
-    this.difficulty = getKeeperDifficulty(this.streak)
     this.ball = createIdleBall()
     // Start pop animation at 0.2 so the football is visible immediately from frame 1.
     this.ball.spawnPop = 0.2
+    const goalReactTimer = preserveGoalReaction ? this.keeper.goalReactTimer : 0
     this.keeper = {
       ...createIdleKeeper(),
       mood: getMoodForGoals(this.streak),
+      goalReactTimer,
     }
+    this.updateKeeperPatrol(0)
     this.activePointerId = null
     this.chargeProgress = 0
     this.swipePoints = []
@@ -497,63 +524,25 @@ export class PenaltyGameEngine {
       spawnPop: 1,
     }
 
-    this.planKeeperDive(vx0, bendAccel, targetZ, duration)
-  }
-
-  private planKeeperDive(
-    vx0: number,
-    bendAccel: number,
-    targetZ: number,
-    duration: number,
-  ): void {
-    const diff = this.difficulty
-    const breedTraits = BREED_TRAITS[this.rivalTeam?.breed ?? 'hound']
-    const perceivedX = vx0 * duration + 0.28 * bendAccel * duration * duration
-    const readsCorrectSide = Math.random() < diff.readAccuracy
-
-    const effectiveReach = clamp(
-      diff.maxGloveReach * breedTraits.diveReach,
-      0.55,
-      0.98,
-    )
-    const maxBodyX = Math.max(0, effectiveReach - GLOVE_REACH_OFFSET)
-    let targetX: number
-
-    if (readsCorrectSide) {
-      targetX = clamp(perceivedX, -maxBodyX, maxBodyX)
-    } else {
-      const wrongDir = perceivedX >= 0 ? -1 : 1
-      targetX = wrongDir * maxBodyX * (0.55 + Math.random() * 0.4)
-    }
-
-    const diveDir =
-      Math.abs(targetX - this.keeper.wx) < 0.08
-        ? Math.sign(targetX || 1)
-        : Math.sign(targetX - this.keeper.wx)
-
-    const maxZ = diff.maxVerticalReach * CROSSBAR_Z
-    const diveTargetZ = clamp(
-      readsCorrectSide ? targetZ : 0.28 + Math.random() * 0.35,
-      0.16,
-      Math.max(0.2, maxZ - 0.14),
-    )
-
+    // Keeper freezes at its current position once the ball is kicked.
     this.keeper = {
       ...this.keeper,
-      diveTargetX: targetX,
-      diveTargetZ,
-      diveDir,
-      reactionElapsed: 0,
-      reactionDelay: diff.reactionDelaySec,
-      diveSpeed: diff.diveSpeed * (0.9 + breedTraits.swaySpeed * 0.1),
+      wz: 0,
+      hopOffset: 0,
+      lean: 0,
+      squashX: 1,
+      squashY: 1,
       pose: 'idle',
       tauntElapsed: 0,
     }
   }
 
-  private update(dt: number, elapsedSec: number): void {
+  private update(dt: number): void {
     this.phaseTimer += dt
-    if (this.shakeTimer > 0) this.shakeTimer = Math.max(0, this.shakeTimer - dt)
+    if (this.shakeTimer > 0) {
+      this.shakeTimer = Math.max(0, this.shakeTimer - dt)
+      if (this.shakeTimer === 0) this.shakeStrength = 0
+    }
     if (this.postVibration > 0) {
       this.postVibration = Math.max(0, this.postVibration - dt * 2.5)
     }
@@ -581,9 +570,22 @@ export class PenaltyGameEngine {
     if (this.crestConvertElapsed >= 0) {
       this.crestConvertElapsed += dt
     }
+    if (this.newHighScoreAchieved) {
+      this.newHighScoreScrollElapsed += dt
+    }
 
     this.updateNet(dt)
     this.updateBursts(dt)
+    if (this.phase !== 'game_over') {
+      for (let i = this.milestoneParades.length - 1; i >= 0; i--) {
+        const parade = this.milestoneParades[i]
+        if (!parade) continue
+        parade.elapsed += dt
+        if (parade.elapsed >= parade.duration) {
+          this.milestoneParades.splice(i, 1)
+        }
+      }
+    }
 
     if (this.phase === 'ready') {
       if (this.ball.spawnPop < 1) {
@@ -597,26 +599,12 @@ export class PenaltyGameEngine {
         )
       }
 
-      const breedTraits = BREED_TRAITS[this.rivalTeam?.breed ?? 'hound']
-      const tierMult =
-        this.difficulty.tier === 'legend'
-          ? 2.35
-          : this.difficulty.tier === 'pro'
-            ? 1.5
-            : 1.0
-      const swayFreq = 1.9 * breedTraits.swaySpeed * tierMult
-      this.keeper.wx = Math.sin(elapsedSec * swayFreq) * 0.56
-      const hopPhase = Math.abs(Math.sin(elapsedSec * swayFreq * 3))
-      this.keeper.hopOffset = hopPhase * 0.055
-      this.keeper.wz = this.keeper.hopOffset
-      this.keeper.lean = Math.cos(elapsedSec * swayFreq) * 0.09
-      this.keeper.squashX = 1 + (1 - hopPhase) * 0.06
-      this.keeper.squashY = 1 - (1 - hopPhase) * 0.06
+      this.updateKeeperPatrol(dt)
       return
     }
 
     if (this.phase === 'flight') {
-      this.updateKeeperInFlight(dt)
+      this.updateKeeperPatrol(dt)
       this.updateBallInFlight(dt)
       return
     }
@@ -631,31 +619,18 @@ export class PenaltyGameEngine {
     }
   }
 
-  private updateKeeperInFlight(dt: number): void {
-    const k = this.keeper
-    k.reactionElapsed += dt
-    if (k.reactionElapsed < k.reactionDelay) {
-      k.squashX = 1.12
-      k.squashY = 0.88
-      return
-    }
-
-    k.pose = 'diving'
-    const dx = k.diveTargetX - k.wx
-    const step = k.diveSpeed * dt
-    if (Math.abs(dx) <= step) {
-      k.wx = k.diveTargetX
-    } else {
-      k.wx += Math.sign(dx) * step
-    }
-
-    const progress = clamp((k.reactionElapsed - k.reactionDelay) / 0.26, 0, 1)
-    k.wz = k.diveTargetZ * Math.sin(progress * Math.PI * 0.5) * 0.65
-    const desiredLean =
-      k.diveDir * clamp(Math.abs(k.diveTargetX) * 1.45, 0.25, 1.12)
-    k.lean += (desiredLean - k.lean) * Math.min(1, dt * 14)
-    k.squashX = 1.14
-    k.squashY = 0.88
+  private updateKeeperPatrol(dt: number): void {
+    const breedTraits = BREED_TRAITS[this.rivalTeam?.breed ?? 'hound']
+    const patrolSpeed =
+      getKeeperPatrolSpeed(this.streak) * breedTraits.swaySpeed
+    this.keeperPatrolPhase += dt * patrolSpeed
+    this.keeper.wx = Math.sin(this.keeperPatrolPhase) * KEEPER_PATROL_MAX_WX
+    const hopPhase = Math.abs(Math.sin(this.keeperPatrolPhase * 3))
+    this.keeper.hopOffset = hopPhase * 0.032
+    this.keeper.wz = this.keeper.hopOffset
+    this.keeper.lean = Math.cos(this.keeperPatrolPhase) * 0.065
+    this.keeper.squashX = 1 + (1 - hopPhase) * 0.065
+    this.keeper.squashY = 1 - (1 - hopPhase) * 0.065
   }
 
   private updateBallInFlight(dt: number): void {
@@ -671,7 +646,9 @@ export class PenaltyGameEngine {
     b.rotAngle += b.spinRate * dt
 
     if (prevWy < 0.95 && b.wy >= 0.95 && b.resolvedOutcome === 'pending') {
-      if (this.checkKeeperSave(b.wx, b.wz)) {
+      if (
+        isShotCaughtByKeeper(b.wx, b.wz, this.keeper.wx, this.getCameraView())
+      ) {
         this.handleSave()
         return
       }
@@ -680,28 +657,6 @@ export class PenaltyGameEngine {
     if (prevWy < 1.0 && b.wy >= 1.0 && b.resolvedOutcome === 'pending') {
       this.resolveGoalLineCrossing()
     }
-  }
-
-  private checkKeeperSave(ballX: number, ballZ: number): boolean {
-    if (ballZ > CROSSBAR_Z - 0.01) return false
-
-    const k = this.keeper
-    const gloveSpan =
-      GLOVE_REACH_OFFSET * (0.45 + 0.55 * Math.min(1, Math.abs(k.lean) / 0.9))
-    const leadGloveX = k.wx + k.diveDir * gloveSpan
-    const leadGloveZ = k.wz + 0.22 + Math.abs(k.lean) * 0.14
-    const bodyZ = k.wz + 0.24
-
-    const hitCircles = [
-      {x: k.wx, z: bodyZ, r: 0.14},
-      {x: leadGloveX, z: leadGloveZ, r: 0.14},
-      {x: k.wx - k.diveDir * 0.13, z: bodyZ * 0.78, r: 0.12},
-    ]
-
-    const reachPadding = BALL_RADIUS_W * 0.65
-    return hitCircles.some(
-      c => Math.hypot(ballX - c.x, ballZ - c.z) <= c.r + reachPadding,
-    )
   }
 
   private resolveGoalLineCrossing(): void {
@@ -749,21 +704,17 @@ export class PenaltyGameEngine {
   private scoreGoal(offWoodwork: boolean): void {
     const b = this.ball
     b.resolvedOutcome = 'goal'
-    this.phase = 'post_shot'
-    this.phaseTimer = 0
 
     this.streak += 1
     const beatBest = this.previousBest > 0 && this.streak > this.previousBest
+    if (beatBest && !this.newHighScoreAchieved) {
+      this.newHighScoreAchieved = true
+      this.newHighScoreScrollElapsed = 0
+    }
 
     this.keeper.mood = getMoodForGoals(this.streak)
     this.keeper.pose = 'idle'
-    this.keeper.lean = 0
-    this.keeper.goalReactTimer =
-      this.keeper.mood === 'angry' ||
-      this.keeper.mood === 'wailing' ||
-      this.streak % 5 === 0
-        ? 0.78
-        : 0.52
+    this.keeper.goalReactTimer = 0.82
 
     // Shake card (6-8px for 0.25s), bulge net white, pop streak badge & dot at exact hit point!
     const hitWx = clamp(b.wx, -0.89, 0.89)
@@ -771,13 +722,12 @@ export class PenaltyGameEngine {
     b.wx = hitWx
     b.wz = hitWz
 
-    this.shakeTimer = 0.25
-    this.shakeStrength = 7
+    this.triggerShake(0.25, 7)
     this.goalBadgeWx = clamp(hitWx, -0.78, 0.78)
     this.goalBadgeWz = clamp(hitWz, 0.22, 0.86)
     this.goalBadgePop = 0.05
     this.goalBadgeShrink = 0
-    this.crowdCheerTimer = 1.2
+    this.crowdCheerTimer = 1.55
     this.netBulgeTimer = 0.35
     this.netBulgeCenter = {wx: hitWx, wz: hitWz}
     this.impactNet(hitWx, hitWz, b.power)
@@ -785,13 +735,16 @@ export class PenaltyGameEngine {
     this.netDots.push({
       wx: hitWx,
       wz: hitWz,
-      pendingUntil: 0.46,
     })
 
     this.audio.playGoalCheer(beatBest)
     if (offWoodwork) {
       this.audio.playPostClang()
       this.postVibration = 1.0
+    }
+    if (this.streak > 0 && this.streak % 10 === 0) {
+      this.milestoneParades.push(createMilestoneParade(this.streak, STAGE_W))
+      this.audio.playParadeFanfare()
     }
     if (this.streak >= 10) {
       this.audio.playWhimper(this.streak >= 25)
@@ -800,6 +753,8 @@ export class PenaltyGameEngine {
     }
 
     this.callbacks.onGoalScored(this.streak)
+    // Spawn the next ball on the penalty spot immediately upon goal impact.
+    this.resetForNextKick(true)
   }
 
   private handleSave(): void {
@@ -815,16 +770,21 @@ export class PenaltyGameEngine {
     this.keeper.squashX = 1.24
     this.keeper.squashY = 0.78
 
-    // Start on clean green pitch during initial block impact (0..0.34s),
-    // then wash into #2b3a9e save-flash + starburst + crest confetti (Video #2!).
+    // Start on clean green pitch during initial block impact (0..0.32s),
+    // then wash into #2b3a9e save-flash + catch shake + sequential symbol conversion.
     this.saveFlashAlpha = 0
     this.saveFlashBurstFired = false
+    this.crowdCheerTimer = 0
     const view = this.getCameraView()
-    const hitPt = project(this.keeper.wx, 0.95, this.keeper.wz + 0.24, view)
+    const hitPt = project(
+      this.keeper.wx,
+      0.95,
+      clamp(this.ball.wz, 0.24, 0.75),
+      view,
+    )
     this.starburstPt = {x: hitPt.x, y: hitPt.y}
 
-    this.shakeTimer = 0.28
-    this.shakeStrength = 7.5
+    this.triggerShake(0.28, 7.5)
     this.audio.playCrowdOhh(true)
     this.audio.playBark()
   }
@@ -838,6 +798,7 @@ export class PenaltyGameEngine {
 
     this.saveFlashAlpha = 0.15
     this.saveFlashBurstFired = false
+    this.crowdCheerTimer = 0
     const view = this.getCameraView()
     const goalCenter = project(0, 0.98, 0.5, view)
     this.starburstPt = {x: goalCenter.x, y: goalCenter.y}
@@ -845,8 +806,7 @@ export class PenaltyGameEngine {
     if (hitWoodwork) {
       this.audio.playPostClang()
       this.postVibration = 1.0
-      this.shakeTimer = 0.26
-      this.shakeStrength = 7
+      this.triggerShake(0.26, 7)
       b.deflectVx = Math.sign(b.wx || 1) * 1.1
       b.deflectVy = -0.85
       b.deflectVz = 0.7
@@ -866,32 +826,19 @@ export class PenaltyGameEngine {
 
   private updatePostShot(dt: number): void {
     const b = this.ball
-    if (b.resolvedOutcome === 'goal') {
-      // Punch slightly into the back mesh and hold right at the impact point so
-      // the ball morphs into its white dot at the exact pixel where it struck.
-      const view = this.getCameraView()
-      b.wy = Math.min(view.goalSettleWy, b.wy + dt * 0.85)
-      b.rotAngle += b.spinRate * dt * 0.2
 
-      if (this.phaseTimer >= 0.46) {
-        const newestDot = this.netDots[this.netDots.length - 1]
-        if (newestDot?.pendingUntil !== undefined) {
-          delete newestDot.pendingUntil
+    // Play a per-symbol pop + stage shake right as each scored net dot begins
+    // shaking as a white symbol and converting into the team's symbol.
+    if (this.crestConvertElapsed >= 0) {
+      for (let i = 0; i < this.netDots.length; i++) {
+        const dot = this.netDots[i]
+        if (!dot || dot.soundPlayed) continue
+        if (this.crestConvertElapsed >= (dot.crestDelay ?? 0)) {
+          dot.soundPlayed = true
+          this.audio.playSymbolPop(i)
+          this.triggerShake(0.1, 1.1)
         }
       }
-
-      // Calm walk back toward center after initial goal reaction.
-      if (this.phaseTimer > 0.35) {
-        this.keeper.wx += (0 - this.keeper.wx) * Math.min(1, dt * 2.5)
-      }
-
-      if (this.phaseTimer >= 0.88) {
-        for (const dot of this.netDots) {
-          delete dot.pendingUntil
-        }
-        this.resetForNextKick()
-      }
-      return
     }
 
     if (b.resolvedOutcome === 'saved') {
@@ -899,21 +846,21 @@ export class PenaltyGameEngine {
       this.keeper.squashX += (1 - this.keeper.squashX) * Math.min(1, dt * 8)
       this.keeper.squashY += (1 - this.keeper.squashY) * Math.min(1, dt * 8)
 
-      // Smoothly ramp deep #2b3a9e navy wash after 0.34s sunlit block hold.
+      // Smoothly ramp deep #2b3a9e navy wash after initial sunlit block hold.
       if (this.phaseTimer >= 0.32) {
-        const tintP = clamp((this.phaseTimer - 0.32) / 0.28, 0, 1)
+        const tintP = clamp((this.phaseTimer - 0.32) / 0.24, 0, 1)
         this.saveFlashAlpha = tintP * 0.8
-        if (!this.saveFlashBurstFired && this.phaseTimer >= 0.56) {
+        if (!this.saveFlashBurstFired && this.phaseTimer >= 0.52) {
           this.saveFlashBurstFired = true
           this.startCatchShakeAndCrestConversion()
         }
       }
 
       const crestSeqEnd = this.getCrestConversionEndDelay()
-      const celebrationStart = 0.56 + crestSeqEnd + 0.14
+      const celebrationStart = 0.52 + crestSeqEnd + 0.14
 
-      // After all net dots finish popping into team crests during the catch shake,
-      // give a quick overhead glove celebration when <10 goals before Game Over.
+      // Only after all symbols have finished transitioning into team symbols,
+      // play brief celebration before Game Over & stats reveal.
       if (
         this.phaseTimer >= celebrationStart &&
         this.streak > 0 &&
@@ -934,28 +881,22 @@ export class PenaltyGameEngine {
       }
 
       const endDelay =
-        celebrationStart + (this.streak > 0 && this.streak < 10 ? 0.42 : 0.08)
+        celebrationStart + (this.streak > 0 && this.streak < 10 ? 0.38 : 0.08)
       if (this.phaseTimer >= endDelay) {
         this.enterGameOver()
       }
       return
     }
 
-    const tintP = clamp((this.phaseTimer - 0.14) / 0.36, 0, 1)
+    const tintP = clamp((this.phaseTimer - 0.14) / 0.34, 0, 1)
     this.saveFlashAlpha = Math.max(this.saveFlashAlpha, tintP * 0.8)
-    if (!this.saveFlashBurstFired && this.phaseTimer >= 0.2) {
+    if (!this.saveFlashBurstFired && this.phaseTimer >= 0.22) {
       this.saveFlashBurstFired = true
       this.starburstTimer = 0.46
       this.spawnSaveConfetti(this.starburstPt.x, this.starburstPt.y)
       if (this.netDots.length > 0) {
         this.crestConvertElapsed = 0
-        const step =
-          this.netDots.length <= 1
-            ? 0
-            : Math.min(0.16, 0.72 / Math.max(1, this.netDots.length - 1))
-        this.netDots.forEach((dot, idx) => {
-          dot.crestDelay = idx * step
-        })
+        this.scheduleNetDotConversion(0.08)
       }
     }
 
@@ -972,34 +913,47 @@ export class PenaltyGameEngine {
 
     const missEndDelay = Math.max(
       this.streak > 0 && this.streak < 10 ? 1.35 : 0.92,
-      0.24 + this.getCrestConversionEndDelay(),
+      0.22 + this.getCrestConversionEndDelay() + 0.14,
     )
     if (this.phaseTimer >= missEndDelay) {
       this.enterGameOver()
     }
   }
 
+  private triggerShake(duration: number, strength: number): void {
+    if (this.shakeTimer <= 0 || strength >= this.shakeStrength) {
+      this.shakeStrength = strength
+      this.shakeDuration = duration
+    }
+    this.shakeTimer = Math.max(this.shakeTimer, duration)
+  }
+
+  private scheduleNetDotConversion(startDelay: number): void {
+    for (const dot of this.netDots) {
+      delete dot.pendingUntil
+    }
+    const count = this.netDots.length
+    const step =
+      count <= 1 ? 0 : clamp(1.32 / Math.max(1, count - 1), 0.08, 0.24)
+    this.netDots.forEach((dot, idx) => {
+      dot.crestDelay = startDelay + idx * step
+      dot.soundPlayed = false
+    })
+  }
+
   private getCrestConversionEndDelay(): number {
-    if (this.netDots.length === 0) return 0.42
+    if (this.netDots.length === 0) return 0.72
     const lastDelay = this.netDots[this.netDots.length - 1]?.crestDelay ?? 0
-    return lastDelay + 0.42
+    return lastDelay + 0.62
   }
 
   private startCatchShakeAndCrestConversion(): void {
-    this.catchShakeTimer = 0.72
+    this.scheduleNetDotConversion(0.08)
+    this.catchShakeDuration = 0.65
+    this.catchShakeTimer = this.catchShakeDuration
     this.crestConvertElapsed = 0
-    this.shakeTimer = 0.26
-    this.shakeStrength = 4.5
-    this.audio.playBark()
-
-    // Schedule each previously scored net dot to pop sequentially into the team crest!
-    const step =
-      this.netDots.length <= 1
-        ? 0
-        : Math.min(0.16, 0.72 / Math.max(1, this.netDots.length - 1))
-    this.netDots.forEach((dot, idx) => {
-      dot.crestDelay = 0.08 + idx * step
-    })
+    this.triggerShake(0.28, 3.6)
+    this.audio.playCatchShake()
 
     // Small starburst dot ring radiating right off the caught ball in the keeper's chest.
     for (let i = 0; i < 10; i++) {
@@ -1025,6 +979,8 @@ export class PenaltyGameEngine {
     this.gameOverFade = 0
     this.saveFlashAlpha = 0.82
     this.catchShakeTimer = 0
+    this.shakeTimer = 0
+    this.shakeStrength = 0
 
     if (this.streak >= 10) {
       this.keeper.endingPose = 'ending_tears'
@@ -1150,6 +1106,74 @@ export class PenaltyGameEngine {
   // Rendering (Reference Layout Alignment)
   // ---------------------------------------------------------------------------
 
+  /**
+   * Renders the Pawnalty stadium seamlessly across the full viewport behind `.stage-frame`,
+   * sharing the exact camera projection, stands, hoarding, and 3D pitch stripes.
+   */
+  renderContinuousStadiumBackdrop(
+    targetCanvas: HTMLCanvasElement,
+    stageRect: {left: number; top: number; width: number; height: number},
+  ): void {
+    const tCtx = targetCanvas.getContext('2d')
+    const bgRect = targetCanvas.getBoundingClientRect()
+    if (!tCtx || bgRect.width <= 0 || bgRect.height <= 0) return
+    if (stageRect.width <= 0 || stageRect.height <= 0) return
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    const targetW = Math.round(bgRect.width * dpr)
+    const targetH = Math.round(bgRect.height * dpr)
+    if (targetCanvas.width !== targetW || targetCanvas.height !== targetH) {
+      targetCanvas.width = targetW
+      targetCanvas.height = targetH
+    }
+
+    const layout = getStageLayout(stageRect.width, stageRect.height)
+    if (layout.scale <= 0) return
+    const view = getCameraView(layout.stageH)
+
+    const originX = (stageRect.left - bgRect.left + layout.offsetX) * dpr
+    const originY = (stageRect.top - bgRect.top + layout.offsetY) * dpr
+    const totalScale = layout.scale * dpr
+
+    const bleedX = Math.max(
+      320,
+      Math.ceil((bgRect.width / layout.scale - STAGE_W) / 2 + 80),
+    )
+    const topBleed = Math.max(
+      0,
+      Math.ceil((stageRect.top - bgRect.top + layout.offsetY) / layout.scale) +
+        20,
+    )
+    const bottomBleed = Math.max(
+      0,
+      Math.ceil(
+        (bgRect.bottom -
+          (stageRect.top + layout.offsetY + view.stageH * layout.scale)) /
+          layout.scale,
+      ) + 20,
+    )
+
+    tCtx.save()
+    tCtx.setTransform(1, 0, 0, 1, 0, 0)
+    tCtx.fillStyle = '#73aa09'
+    tCtx.fillRect(0, 0, targetW, targetH)
+
+    tCtx.translate(originX, originY)
+    tCtx.scale(totalScale, totalScale)
+    tCtx.beginPath()
+    tCtx.rect(
+      -bleedX,
+      -topBleed,
+      STAGE_W + bleedX * 2,
+      view.stageH + topBleed + bottomBleed,
+    )
+    tCtx.clip()
+
+    this.drawTopCrowdAndHoarding(bleedX, 0, view, tCtx, topBleed)
+    this.drawPitch(bleedX, view, tCtx, bottomBleed)
+    tCtx.restore()
+  }
+
   /** Renders the live shooting pitch blurred behind a dark dusk scrim for team selection. */
   renderBlurredShootingBackdrop(
     targetCanvas: HTMLCanvasElement,
@@ -1213,9 +1237,14 @@ export class PenaltyGameEngine {
     let shakeX = 0
     let shakeY = 0
     if (this.shakeTimer > 0) {
-      const mag = this.shakeStrength * (this.shakeTimer / 0.28)
-      shakeX = (Math.random() - 0.5) * 2 * mag
-      shakeY = (Math.random() - 0.5) * 2 * mag
+      const p = clamp(
+        this.shakeTimer / Math.max(0.05, this.shakeDuration),
+        0,
+        1,
+      )
+      const mag = this.shakeStrength * p * p
+      shakeX = Math.sin(elapsedSec * 36) * mag * 0.85
+      shakeY = Math.cos(elapsedSec * 29) * mag * 0.38
     }
 
     ctx.translate(
@@ -1232,14 +1261,38 @@ export class PenaltyGameEngine {
 
     this.drawTopCrowdAndHoarding(bleedX, elapsedSec, view)
     this.drawPitch(bleedX, view)
+    if (this.milestoneParades.length > 0) {
+      // Positioned clearly farther back on the open turf behind the net (`0.48`)
+      // while staying in front of the far hoarding (`0.25`) with larger characters.
+      const paradeGroundY =
+        view.horizonY + (view.goalLineY - view.horizonY) * 0.48
+      const paradeScale = (view.goalHeightPx / 244) * 1.24
+      for (const parade of this.milestoneParades) {
+        drawMilestoneParade(
+          ctx,
+          parade,
+          paradeGroundY,
+          STAGE_W,
+          paradeScale,
+          elapsedSec,
+        )
+      }
+    }
     this.drawPerspectiveNetAndGoal(view)
     if (this.crestConvertElapsed < 0) {
       this.drawNetScoredDots(elapsedSec, view)
     }
 
+    const drawKeeperOverWash =
+      this.phase !== 'game_over' &&
+      this.saveFlashAlpha > 0 &&
+      (this.catchShakeTimer > 0 || this.crestConvertElapsed >= 0)
+
     if (this.phase !== 'game_over' && this.catchShakeTimer <= 0) {
       this.drawGoalStreakBadge(view)
-      this.drawInPlayKeeper(elapsedSec, view)
+      if (!drawKeeperOverWash) {
+        this.drawInPlayKeeper(elapsedSec, view)
+      }
       this.drawSwipeStreakAndRing(view)
       if (this.keeper.pose !== 'block') {
         this.drawPerspectiveBall(view)
@@ -1263,13 +1316,17 @@ export class PenaltyGameEngine {
       ctx.restore()
     }
 
-    // During post-catch navy wash, draw the shaking keeper hugging the ball AND
-    // each net dot popping into the team's symbol right on top of the indigo backdrop.
-    if (this.phase !== 'game_over' && this.catchShakeTimer > 0) {
-      this.drawCatchShakeKeeper(elapsedSec, view)
-    }
+    // Draw net ball shots & conversion shake behind the keeper rather than on top of it.
     if (this.crestConvertElapsed >= 0) {
       this.drawNetScoredDots(elapsedSec, view)
+    }
+
+    if (drawKeeperOverWash) {
+      if (this.catchShakeTimer > 0) {
+        this.drawCatchShakeKeeper(elapsedSec, view)
+      } else {
+        this.drawInPlayKeeper(elapsedSec, view)
+      }
     }
 
     this.drawStarburstAndConfetti()
@@ -1285,42 +1342,54 @@ export class PenaltyGameEngine {
     elapsedSec: number,
     view: CameraView,
     ctx: CanvasRenderingContext2D = this.ctx,
+    bleedX = 360,
   ): void {
     const pitchTopY = project(0, view.pitchEndWy, 0, view).y
     const hoardingTopY = pitchTopY - view.hoardingHeightPx
-    const cheer = clamp(this.crowdCheerTimer / 0.85, 0, 1)
+    const cheer = clamp(this.crowdCheerTimer / 1.15, 0, 1)
+    const tileShifts = bleedX > 420 ? [-1.55, 0, 1.55] : [0]
     ctx.save()
     ctx.beginPath()
-    ctx.rect(-360, 0, STAGE_W + 720, hoardingTopY)
+    ctx.rect(-bleedX, 0, STAGE_W + bleedX * 2, hoardingTopY)
     ctx.clip()
-    ctx.filter = 'blur(5px)'
-    for (let i = 0; i < CROWD_BOKEH.length; i++) {
-      const b = CROWD_BOKEH[i]
-      if (!b) continue
-      const idleSwayY = Math.sin(elapsedSec * 1.4 + i * 0.9) * 0.9
-      const goalJumpY =
-        cheer > 0
-          ? -Math.abs(Math.sin(elapsedSec * 16 + i * 1.25)) * 6.5 * cheer
-          : 0
-      const goalSwayX =
-        cheer > 0 ? Math.cos(elapsedSec * 10 + i * 1.55) * 2.4 * cheer : 0
-      const radiusBoost =
-        cheer > 0
-          ? 1 + Math.abs(Math.sin(elapsedSec * 14 + i)) * 0.14 * cheer
-          : 1
-      const depthFade = 1 - b.ny * 0.25
+    ctx.filter = cheer > 0 ? 'blur(4.2px)' : 'blur(5px)'
+    for (const shift of tileShifts) {
+      for (let i = 0; i < CROWD_BOKEH.length; i++) {
+        const b = CROWD_BOKEH[i]
+        if (!b) continue
+        const nx = b.nx + shift
+        const idleSwayY = Math.sin(elapsedSec * 1.4 + i * 0.9) * 0.9
+        const wave =
+          cheer > 0 ? Math.max(0, Math.sin(elapsedSec * 10 - b.nx * 5.6)) : 0
+        const goalJumpY =
+          cheer > 0
+            ? -(
+                Math.abs(Math.sin(elapsedSec * 19 + i * 1.15)) * 16 +
+                wave * 11
+              ) * cheer
+            : 0
+        const goalSwayX =
+          cheer > 0 ? Math.cos(elapsedSec * 12 + i * 1.45) * 5.5 * cheer : 0
+        const radiusBoost =
+          cheer > 0
+            ? 1 +
+              (0.32 * wave + Math.abs(Math.sin(elapsedSec * 15 + i)) * 0.22) *
+                cheer
+            : 1
+        const depthFade = 1 - b.ny * 0.25
 
-      ctx.globalAlpha = 0.78 * depthFade
-      ctx.fillStyle = b.color
-      ctx.beginPath()
-      ctx.arc(
-        b.nx * STAGE_W + goalSwayX,
-        b.ny * hoardingTopY + idleSwayY + goalJumpY,
-        b.r * radiusBoost,
-        0,
-        Math.PI * 2,
-      )
-      ctx.fill()
+        ctx.globalAlpha = clamp((0.78 + 0.24 * cheer) * depthFade, 0, 0.98)
+        ctx.fillStyle = b.color
+        ctx.beginPath()
+        ctx.arc(
+          nx * STAGE_W + goalSwayX,
+          b.ny * hoardingTopY + idleSwayY + goalJumpY,
+          b.r * radiusBoost,
+          0,
+          Math.PI * 2,
+        )
+        ctx.fill()
+      }
     }
     ctx.restore()
   }
@@ -1330,76 +1399,213 @@ export class PenaltyGameEngine {
     elapsedSec: number,
     view: CameraView,
     ctx: CanvasRenderingContext2D = this.ctx,
+    topBleed = 0,
   ): void {
     const pitchTopY = project(0, view.pitchEndWy, 0, view).y
     const hoardingTopY = pitchTopY - view.hoardingHeightPx
 
     // Distant warm golden bokeh stadium stands well behind the far goal apron.
-    const crowdGrad = ctx.createLinearGradient(0, 0, 0, hoardingTopY)
+    const crowdGrad = ctx.createLinearGradient(0, -topBleed, 0, hoardingTopY)
     crowdGrad.addColorStop(0, '#c8a876')
     crowdGrad.addColorStop(0.55, '#b89764')
     crowdGrad.addColorStop(1, '#ab8b5a')
     ctx.fillStyle = crowdGrad
-    ctx.fillRect(-bleedX, 0, STAGE_W + bleedX * 2, hoardingTopY)
+    ctx.fillRect(
+      -bleedX,
+      -topBleed,
+      STAGE_W + bleedX * 2,
+      hoardingTopY + topBleed,
+    )
 
     // Fine distant seating tiers so the stands read far away behind the goalnet.
     ctx.fillStyle = 'rgba(110, 79, 38, 0.09)'
-    for (let y = 12; y < hoardingTopY - 4; y += 11) {
+    const tierStartY = 12 - Math.ceil(topBleed / 11) * 11
+    for (let y = tierStartY; y < hoardingTopY - 4; y += 11) {
       ctx.fillRect(-bleedX, y, STAGE_W + bleedX * 2, 4)
     }
-    this.drawCrowdCirclesOnly(elapsedSec, view, ctx)
+    this.drawCrowdCirclesOnly(elapsedSec, view, ctx, Math.max(360, bleedX))
 
     // Warm atmospheric distance haze separating the far stadium stands from the field.
+    const hazeAlpha =
+      ctx === this.ctx && this.crowdCheerTimer > 0
+        ? 0.34 - 0.12 * clamp(this.crowdCheerTimer / 1.15, 0, 1)
+        : 0.34
     const hazeTop = Math.max(0, hoardingTopY - 82)
     const hazeGrad = ctx.createLinearGradient(0, hazeTop, 0, hoardingTopY)
     hazeGrad.addColorStop(0, 'rgba(241, 224, 185, 0)')
-    hazeGrad.addColorStop(1, 'rgba(241, 224, 185, 0.34)')
+    hazeGrad.addColorStop(1, `rgba(241, 224, 185, ${hazeAlpha})`)
     ctx.fillStyle = hazeGrad
     ctx.fillRect(-bleedX, hazeTop, STAGE_W + bleedX * 2, hoardingTopY - hazeTop)
 
-    // Distant stadium celebration camera flashes when a goal lands.
+    // Cohesive bokeh stadium cheer bursts & camera flashes when a goal is scored.
     if (ctx === this.ctx && this.crowdCheerTimer > 0) {
-      const cheerAlpha = clamp(this.crowdCheerTimer / 0.9, 0, 1) * 0.55
-      const flashBand = Math.max(24, Math.round(hoardingTopY - 36))
-      ctx.save()
-      ctx.globalAlpha = cheerAlpha
-      ctx.fillStyle = '#fff9db'
-      for (let i = 0; i < 6; i++) {
-        const twinkle = Math.sin(elapsedSec * 18 + i * 2.3)
-        if (twinkle <= 0.1) continue
-        const sx = (-0.08 + i * 0.23) * STAGE_W
-        const sy = 18 + ((i * 29) % flashBand)
-        ctx.beginPath()
-        ctx.arc(sx, sy, 2.2 + twinkle * 1.6, 0, Math.PI * 2)
-        ctx.fill()
-      }
-      ctx.restore()
+      this.drawCrowdCheerCelebration(bleedX, hoardingTopY, elapsedSec)
     }
 
-    // Small, far perimeter hoarding along the distant boundary of the stadium turf.
-    ctx.fillStyle = '#e4d5b6'
+    // Perimeter hoarding band behind the net; illuminates with left-to-right NEW HIGH SCORE marquee.
+    const showHighScoreTicker =
+      ctx === this.ctx &&
+      this.newHighScoreAchieved &&
+      this.phase !== 'game_over'
+    ctx.fillStyle = showHighScoreTicker ? '#fcfaf4' : '#ebe3d0'
     ctx.fillRect(
       -bleedX,
       hoardingTopY,
       STAGE_W + bleedX * 2,
       view.hoardingHeightPx,
     )
-    ctx.fillStyle = '#f2e7d0'
-    ctx.fillRect(-bleedX, hoardingTopY, STAGE_W + bleedX * 2, 1.5)
-    ctx.fillStyle = 'rgba(156, 128, 88, 0.28)'
-    for (let x = -bleedX; x <= STAGE_W + bleedX; x += 42) {
-      ctx.fillRect(x, hoardingTopY + 1.5, 1, view.hoardingHeightPx - 1.5)
+    ctx.fillStyle = showHighScoreTicker ? '#f59e0b' : '#f7f1e3'
+    ctx.fillRect(-bleedX, hoardingTopY, STAGE_W + bleedX * 2, 1.8)
+
+    if (showHighScoreTicker) {
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(
+        -bleedX,
+        hoardingTopY,
+        STAGE_W + bleedX * 2,
+        view.hoardingHeightPx,
+      )
+      ctx.clip()
+
+      const fontSize = Math.max(10, Math.round(view.hoardingHeightPx * 0.62))
+      ctx.font = `800 ${fontSize}px "Fredoka", "Nunito", ui-rounded, sans-serif`
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'middle'
+
+      const label = 'NEW HIGH SCORE'
+      const separator = '★'
+      const labelW = ctx.measureText(label).width
+      const sepW = ctx.measureText(separator).width
+      const gap = 14
+      const tileW = labelW + sepW + gap * 2
+      const speedPxPerSec = 78
+      const offset = (this.newHighScoreScrollElapsed * speedPxPerSec) % tileW
+      const textY = hoardingTopY + view.hoardingHeightPx * 0.54
+
+      for (
+        let x = -bleedX - tileW + offset;
+        x < STAGE_W + bleedX + tileW;
+        x += tileW
+      ) {
+        ctx.fillStyle = '#f59e0b'
+        ctx.fillText(separator, x, textY)
+        ctx.fillStyle = '#1a2a6b'
+        ctx.fillText(label, x + sepW + gap, textY)
+      }
+      ctx.restore()
+    } else {
+      ctx.fillStyle = 'rgba(156, 128, 88, 0.28)'
+      const startDividerX =
+        -320 - Math.ceil(Math.max(0, bleedX - 320) / 42) * 42
+      for (let x = startDividerX; x <= STAGE_W + bleedX; x += 42) {
+        ctx.fillRect(x, hoardingTopY + 1.8, 1, view.hoardingHeightPx - 1.8)
+      }
     }
-    ctx.fillStyle = 'rgba(26, 42, 107, 0.1)'
+
+    ctx.fillStyle = showHighScoreTicker ? '#f59e0b' : 'rgba(26, 42, 107, 0.1)'
     ctx.fillRect(-bleedX, pitchTopY - 1.5, STAGE_W + bleedX * 2, 1.5)
+  }
+
+  private drawCrowdCheerCelebration(
+    bleedX: number,
+    hoardingTopY: number,
+    elapsedSec: number,
+  ): void {
+    const {ctx} = this
+    const cheer = clamp(this.crowdCheerTimer / 1.15, 0, 1)
+    if (cheer <= 0 || hoardingTopY <= 10) return
+
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(-bleedX, 0, STAGE_W + bleedX * 2, hoardingTopY)
+    ctx.clip()
+
+    // 1. Soft radial golden stadium light surge rising across the far stands.
+    const surgeGrad = ctx.createRadialGradient(
+      STAGE_W / 2,
+      hoardingTopY,
+      20,
+      STAGE_W / 2,
+      hoardingTopY * 0.45,
+      STAGE_W * 0.95,
+    )
+    surgeGrad.addColorStop(0, `rgba(255, 249, 210, ${0.34 * cheer})`)
+    surgeGrad.addColorStop(1, 'rgba(255, 245, 195, 0)')
+    ctx.fillStyle = surgeGrad
+    ctx.fillRect(-bleedX, 0, STAGE_W + bleedX * 2, hoardingTopY)
+
+    // 2. Blurred leaping bokeh lights & team-colored cheer wave inside the stands.
+    const teamColor = this.yourTeam?.color ?? '#22c55e'
+    const teamAccent = this.yourTeam?.accent ?? '#ffc83d'
+    const cheerAge = 1.55 - this.crowdCheerTimer
+    ctx.save()
+    ctx.filter = 'blur(4.2px)'
+    const waveOrbCount = 24
+    for (let i = 0; i < waveOrbCount; i++) {
+      const bx = -130 + (i / (waveOrbCount - 1)) * (STAGE_W + 260)
+      const wave = Math.max(0, Math.sin(elapsedSec * 10 - bx * 0.016))
+      const hop = Math.abs(Math.sin(elapsedSec * 18 + i * 1.1))
+      const riseOffset = ((i * 17) % 34) + (hop * 14 + wave * 12) * cheer
+      const by = Math.max(12, hoardingTopY - 8 - riseOffset)
+      const r = (6.5 + (i % 3) * 1.6) * (1 + wave * 0.25 * cheer)
+
+      ctx.globalAlpha = (0.48 + 0.36 * wave) * cheer
+      ctx.fillStyle =
+        i % 3 === 0 ? teamColor : i % 3 === 1 ? teamAccent : '#fff7d6'
+      ctx.beginPath()
+      ctx.arc(bx, by, r, 0, Math.PI * 2)
+      ctx.fill()
+    }
+
+    // 3. Soft glowing rising celebration embers/lights floating upward across the stands.
+    for (let i = 0; i < 14; i++) {
+      const ex =
+        -60 +
+        ((i * 41) % (STAGE_W + 120)) +
+        Math.sin(elapsedSec * 6 + i * 1.4) * 9
+      const travel =
+        (i * 19 + cheerAge * (34 + (i % 4) * 10)) %
+        Math.max(24, hoardingTopY - 10)
+      const ey = hoardingTopY - 6 - travel
+      ctx.globalAlpha = 0.72 * cheer
+      ctx.fillStyle = i % 2 === 0 ? '#fffbeb' : teamAccent
+      ctx.beginPath()
+      ctx.arc(ex, ey, 3.6 + (i % 3) * 0.9, 0, Math.PI * 2)
+      ctx.fill()
+    }
+    ctx.restore()
+
+    // 4. Crisp stadium camera flash pops + 4-point sparkles across the terrace.
+    const flashBand = Math.max(24, Math.round(hoardingTopY - 18))
+    ctx.save()
+    for (let i = 0; i < 12; i++) {
+      const twinkle = Math.sin(elapsedSec * 22 + i * 2.15)
+      if (twinkle <= 0.2) continue
+      const sx = (-0.14 + i * 0.12) * STAGE_W
+      const sy = 12 + ((i * 29) % flashBand)
+      ctx.globalAlpha = 0.38 * twinkle * cheer
+      ctx.fillStyle = '#ffffff'
+      ctx.beginPath()
+      ctx.arc(sx, sy, 6.5 + twinkle * 4, 0, Math.PI * 2)
+      ctx.fill()
+
+      ctx.globalAlpha = 0.9 * twinkle * cheer
+      drawFourPointSparkle(ctx, sx, sy, 3.2 + twinkle * 2.5, '#fffdf0')
+    }
+    ctx.restore()
+
+    ctx.restore()
   }
 
   private drawPitch(
     bleedX: number,
     view: CameraView,
     ctx: CanvasRenderingContext2D = this.ctx,
+    bottomBleed = 0,
   ): void {
     const pitchTopY = project(0, view.pitchEndWy, 0, view).y
+    const pitchBottomY = view.stageH + bottomBleed
 
     // Bright chartreuse-lime turf with perspective diagonal mowing stripes.
     ctx.fillStyle = '#73aa09'
@@ -1407,34 +1613,49 @@ export class PenaltyGameEngine {
       -bleedX,
       pitchTopY,
       STAGE_W + bleedX * 2,
-      view.stageH - pitchTopY,
+      pitchBottomY - pitchTopY,
     )
 
     ctx.save()
     ctx.beginPath()
-    ctx.rect(-bleedX, pitchTopY, STAGE_W + bleedX * 2, view.stageH - pitchTopY)
+    ctx.rect(-bleedX, pitchTopY, STAGE_W + bleedX * 2, pitchBottomY - pitchTopY)
     ctx.clip()
 
     ctx.fillStyle = '#84be13'
     const stripeStepW = 0.36
     const stripeW = 0.18
     const diagSkew = -0.78
-    const targetBottomY = view.stageH + 24
-    const denom = Math.max(1, targetBottomY - view.horizonY)
+    const stageTargetBottomY = view.stageH + 24
+    const denom = Math.max(1, stageTargetBottomY - view.horizonY)
     const factor =
       (view.goalHeightPx * CAMERA_HEIGHT_Z * (1 + view.depthScale)) / denom
     const nearWy = Math.max(-0.38, (factor - 1) / view.depthScale)
+    const targetBottomY = pitchBottomY + 24
 
-    for (let wx = -11.5; wx <= 11.5; wx += stripeStepW) {
+    const minWx = bleedX > 400 ? -18.7 : -11.5
+    const maxWx = bleedX > 400 ? 18.7 : 11.5
+    for (let wx = minWx; wx <= maxWx; wx += stripeStepW) {
       const fL = project(wx, view.pitchEndWy, 0, view)
       const fR = project(wx + stripeW, view.pitchEndWy, 0, view)
-      const nR = project(wx + stripeW + diagSkew, nearWy, 0, view)
-      const nL = project(wx + diagSkew, nearWy, 0, view)
+      const baseNR = project(wx + stripeW + diagSkew, nearWy, 0, view)
+      const baseNL = project(wx + diagSkew, nearWy, 0, view)
+      let nLx = baseNL.x
+      let nLy = baseNL.y
+      let nRx = baseNR.x
+      let nRy = baseNR.y
+      if (bottomBleed > 0 && baseNL.y > fL.y && baseNR.y > fR.y) {
+        const tL = Math.max(1, (targetBottomY - fL.y) / (baseNL.y - fL.y))
+        const tR = Math.max(1, (targetBottomY - fR.y) / (baseNR.y - fR.y))
+        nLx = fL.x + (baseNL.x - fL.x) * tL
+        nLy = fL.y + (baseNL.y - fL.y) * tL
+        nRx = fR.x + (baseNR.x - fR.x) * tR
+        nRy = fR.y + (baseNR.y - fR.y) * tR
+      }
       ctx.beginPath()
       ctx.moveTo(fL.x, fL.y)
       ctx.lineTo(fR.x, fR.y)
-      ctx.lineTo(nR.x, nR.y)
-      ctx.lineTo(nL.x, nL.y)
+      ctx.lineTo(nRx, nRy)
+      ctx.lineTo(nLx, nLy)
       ctx.closePath()
       ctx.fill()
     }
@@ -1675,32 +1896,42 @@ export class PenaltyGameEngine {
   private drawCatchShakeKeeper(elapsedSec: number, view: CameraView): void {
     const k = this.keeper
     const pt = project(k.wx, 0.95, k.wz, view)
-    const env = clamp(this.catchShakeTimer / 0.72, 0, 1)
-    const shakeX = Math.sin(elapsedSec * 58) * 5.2 * env
-    const shakeY = Math.cos(elapsedSec * 44) * 1.4 * env
+    const elapsedCatch = Math.max(
+      0,
+      this.catchShakeDuration - this.catchShakeTimer,
+    )
+    const rampIn = clamp(elapsedCatch / 0.06, 0, 1)
+    const rawEnv = clamp(
+      this.catchShakeTimer / Math.max(0.1, this.catchShakeDuration),
+      0,
+      1,
+    )
+    const env = rampIn * rawEnv * rawEnv
+    const shakeX = Math.sin(elapsedCatch * 22) * 3.4 * env
+    const shakeY = Math.cos(elapsedCatch * 18) * 1.1 * env
     const opts = {
       breed: this.rivalTeam?.breed ?? 'hound',
       kitColor: this.rivalTeam?.color ?? '#19b5a5',
       pose: k.pose,
       mood: k.mood,
       lean: k.lean,
-      squashX: 1 + Math.sin(elapsedSec * 40) * 0.04 * env,
-      squashY: 1 - Math.sin(elapsedSec * 40) * 0.04 * env,
+      squashX: 1 + Math.sin(elapsedCatch * 24) * 0.045 * env,
+      squashY: 1 - Math.sin(elapsedCatch * 24) * 0.045 * env,
       timeSec: elapsedSec,
       tauntElapsed: k.tauntElapsed,
-      goalReact: k.goalReactTimer,
+      goalReact: clamp(k.goalReactTimer / 0.82, 0, 1),
       diveDir: k.diveDir,
       tintIndigo: true,
       showBall: true,
     }
 
-    // Translucent motion-blur echo ghost during catch shudder (Video #6 Row 1 col 2-3!).
-    if (Math.abs(shakeX) > 1.1) {
+    // Translucent motion-blur echo ghost during catch shudder.
+    if (Math.abs(shakeX) > 1.0) {
       this.ctx.save()
-      this.ctx.globalAlpha = 0.34 * env
+      this.ctx.globalAlpha = 0.36 * env
       drawDogKeeper(
         this.ctx,
-        pt.x - shakeX * 1.35,
+        pt.x - shakeX * 1.4,
         pt.y - shakeY,
         view.keeperScale,
         opts,
@@ -1721,12 +1952,20 @@ export class PenaltyGameEngine {
       0,
       Math.sin(this.crestConvertElapsed * Math.PI * 5),
     )
-    if (this.crestConvertElapsed >= 0 && this.crestConvertElapsed < 0.38) {
+    if (this.crestConvertElapsed >= 0 && this.crestConvertElapsed < 0.45) {
       this.ctx.save()
-      this.ctx.globalAlpha = 0.28 * pulseWave * env
+      this.ctx.globalAlpha = 0.3 * pulseWave * env
       this.ctx.fillStyle = '#ffffff'
       this.ctx.beginPath()
-      this.ctx.ellipse(pt.x + shakeX, pt.y - 34, 34, 42, 0, 0, Math.PI * 2)
+      this.ctx.ellipse(
+        pt.x + shakeX,
+        pt.y - 34 * view.keeperScale,
+        34 * view.keeperScale,
+        42 * view.keeperScale,
+        0,
+        0,
+        Math.PI * 2,
+      )
       this.ctx.fill()
       this.ctx.restore()
     }
@@ -1736,7 +1975,9 @@ export class PenaltyGameEngine {
     const {ctx} = this
     const converting = this.crestConvertElapsed >= 0
 
-    for (const dot of this.netDots) {
+    for (let i = 0; i < this.netDots.length; i++) {
+      const dot = this.netDots[i]
+      if (!dot) continue
       if (
         dot.pendingUntil !== undefined &&
         !(
@@ -1767,34 +2008,57 @@ export class PenaltyGameEngine {
         continue
       }
 
-      // 1. Bright cream/white flash disc expanding cleanly at the exact goal spot!
-      if (localT < 0.24) {
-        const flashP = localT / 0.24
-        const flashR =
-          5 + Math.sin(Math.min(1, flashP * 1.4) * (Math.PI / 2)) * 10
+      // Smooth bell-curved symbol shake & tilt (60fps-friendly harmonic curve).
+      const rampIn = clamp(localT / 0.055, 0, 1)
+      const fadeOut = clamp(1 - (localT - 0.055) / 0.34, 0, 1) ** 1.6
+      const symShakeEnv = rampIn * fadeOut
+      const symShakeX = Math.sin(localT * 20 + i * 0.7) * 2.2 * symShakeEnv
+      const symShakeY = Math.cos(localT * 16 + i * 1.1) * 0.8 * symShakeEnv
+      const symTilt = Math.sin(localT * 20 + i * 0.7) * 0.08 * symShakeEnv
+      const cx = dotPos.x + symShakeX
+      const cy = dotPos.y + symShakeY
+
+      // Smooth cubic-ease scale from scored white dot (0.34) up to team crest (1.0).
+      const popP = clamp(localT / 0.2, 0, 1)
+      const smoothScale =
+        0.34 + 0.66 * (1 - (1 - popP) ** 3) + 0.06 * Math.sin(popP * Math.PI)
+      const crestR = 13.5 * smoothScale
+
+      // Soft warm white glow behind the shaking white symbol onset.
+      if (localT < 0.28) {
+        const flashP = localT / 0.28
+        const flashR = crestR + 3 + Math.sin(flashP * Math.PI) * 6.5
         ctx.save()
-        ctx.globalAlpha = 1 - flashP
+        ctx.globalAlpha = Math.sin(flashP * Math.PI) * 0.55
         ctx.fillStyle = '#fff9d6'
         ctx.beginPath()
-        ctx.arc(dotPos.x, dotPos.y, flashR, 0, Math.PI * 2)
+        ctx.arc(cx, cy, flashR, 0, Math.PI * 2)
         ctx.fill()
         ctx.restore()
       }
 
-      // 2. Ring of 8 crisp white sparkle dots bursting radially outward (Video #6 Rows 2-4!).
-      if (localT < 0.42) {
-        const sparkP = localT / 0.42
-        const ringR = 13 + easeOutBack(Math.min(1, sparkP)) * 14
+      // 8 crisp white dots arranged on an imaginary circle whose radius is strictly
+      // bigger than the team's symbol while shaking and converting.
+      if (localT < 0.6) {
+        const appearU = clamp(localT / 0.09, 0, 1)
+        const fadeU = clamp((localT - 0.4) / 0.2, 0, 1)
+        const appearA = 0.5 - 0.5 * Math.cos(appearU * Math.PI)
+        const fadeOutA = 0.5 + 0.5 * Math.cos(fadeU * Math.PI)
+        const ringAlpha = appearA * fadeOutA
+        const expandU = clamp(localT / 0.5, 0, 1)
+        const ringR =
+          Math.max(crestR + 6.8, 20.5) + (1 - (1 - expandU) ** 2) * 2.5
+        const spin = localT * 1.25
         ctx.save()
-        ctx.globalAlpha = clamp(1 - sparkP ** 1.3, 0, 1)
+        ctx.globalAlpha = ringAlpha
         ctx.fillStyle = '#ffffff'
         for (let k = 0; k < 8; k++) {
-          const a = (k * Math.PI * 2) / 8 + 0.2
+          const a = (k * Math.PI * 2) / 8 + spin
           ctx.beginPath()
           ctx.arc(
-            dotPos.x + Math.cos(a) * ringR,
-            dotPos.y + Math.sin(a) * ringR,
-            2.1,
+            cx + Math.cos(a) * ringR,
+            cy + Math.sin(a) * ringR,
+            2.15,
             0,
             Math.PI * 2,
           )
@@ -1803,21 +2067,23 @@ export class PenaltyGameEngine {
         ctx.restore()
       }
 
-      // 3. Team's round crest popping right where the goal hit!
-      if (localT >= 0.04) {
-        const popT = clamp((localT - 0.04) / 0.22, 0, 1)
-        const crestR = 13.5 * clamp(easeOutBack(popT), 0.15, 1.18)
-        drawRoundCrest(ctx, dotPos.x, dotPos.y, crestR, this.yourTeam)
-        if (this.streak >= 10 && popT >= 1 && dot === this.netDots[0]) {
-          const pulse = 0.75 + Math.sin(elapsedSec * 7) * 0.25
-          drawFourPointSparkle(
-            ctx,
-            dotPos.x - 16,
-            dotPos.y - 14,
-            7 * pulse,
-            '#ffc83d',
-          )
-        }
+      // First shake as a crisp white symbol (0..0.18s), then ease smoothly (S-curve)
+      // into the full-color team's symbol (0.18..0.42s).
+      const colorU = clamp((localT - 0.18) / 0.24, 0, 1)
+      const whiteMix = 0.5 + 0.5 * Math.cos(colorU * Math.PI)
+      ctx.save()
+      ctx.translate(cx, cy)
+      ctx.rotate(symTilt)
+      drawRoundCrest(ctx, 0, 0, crestR, this.yourTeam, whiteMix)
+      ctx.restore()
+
+      if (this.streak >= 10 && localT >= 0.42 && dot === this.netDots[0]) {
+        const sparkleA = clamp((localT - 0.42) / 0.14, 0, 1)
+        const pulse = 0.75 + Math.sin(elapsedSec * 7) * 0.25
+        ctx.save()
+        ctx.globalAlpha = sparkleA
+        drawFourPointSparkle(ctx, cx - 16, cy - 14, 7 * pulse, '#ffc83d')
+        ctx.restore()
       }
     }
   }
@@ -1870,7 +2136,7 @@ export class PenaltyGameEngine {
       squashY: k.squashY,
       timeSec: elapsedSec,
       tauntElapsed: k.tauntElapsed,
-      goalReact: k.goalReactTimer,
+      goalReact: clamp(k.goalReactTimer / 0.82, 0, 1),
       diveDir: k.diveDir,
       showBall: k.pose === 'block',
     })
@@ -2156,10 +2422,50 @@ export function getCameraView(stageH = STAGE_H): CameraView {
     backNetWy,
     goalSettleWy: backNetWy - 0.05,
     pitchEndWy,
-    hoardingHeightPx: lerp(13, 11, compact),
+    hoardingHeightPx: lerp(21, 18, compact),
     ballRadius: lerp(FOREGROUND_BALL_R, 36, compact),
-    keeperScale: 1.32 * (goalHeightPx / 244),
+    keeperScale: KEEPER_HEIGHT_SCALE * (goalHeightPx / 244),
   }
+}
+
+/**
+ * Checks whether a shot crossing the keeper plane `(ballX, ballZ)` directly hits
+ * the standing dog keeper (including head reach up to the top of the net).
+ */
+export function isShotCaughtByKeeper(
+  ballX: number,
+  ballZ: number,
+  keeperWx: number,
+  view: CameraView = DEFAULT_CAMERA_VIEW,
+): boolean {
+  if (ballZ > CROSSBAR_Z - 0.01) return false
+
+  const relScale = (1 + view.depthScale) / (1 + view.depthScale * 0.95)
+  const pxPerUnitX = GOAL_HALF_WIDTH_PX * relScale
+  const pxPerUnitZ = view.goalHeightPx * relScale
+  const ballR = BALL_RADIUS_W * 0.85
+
+  const hitParts = [
+    // Head + ears/cap.
+    {cx: 0, cy: -75, rx: 22, rz: 26},
+    // Torso & shoulders.
+    {cx: 0, cy: -38, rx: 19, rz: 16},
+    // Legs, shorts & boots.
+    {cx: 0, cy: -14, rx: 21, rz: 15},
+    // Left & right outstretched catch gloves.
+    {cx: -38, cy: -42, rx: 10, rz: 10},
+    {cx: 38, cy: -42, rx: 10, rz: 10},
+  ]
+
+  return hitParts.some(part => {
+    const partWx = keeperWx + (part.cx * view.keeperScale) / pxPerUnitX
+    const partWz = (-part.cy * view.keeperScale) / pxPerUnitZ
+    const rx = (part.rx * view.keeperScale) / pxPerUnitX + ballR
+    const rz = (part.rz * view.keeperScale) / pxPerUnitZ + ballR
+    const nx = (ballX - partWx) / rx
+    const nz = (ballZ - partWz) / rz
+    return nx * nx + nz * nz <= 1
+  })
 }
 
 /** Projects 3D pitch coordinates `(wx, wy, wz)` onto the stage from a straight front camera. */

@@ -1,0 +1,303 @@
+import {readFile, stat} from 'node:fs/promises'
+import {createServer} from 'node:http'
+import path from 'node:path'
+import {reddit, redis, runWithContext} from '@devvit/web/server'
+import * as esbuild from 'esbuild'
+import {onReq} from '../src/server/server.ts'
+import {DEFAULT_TEAMS} from '../src/shared/api.ts'
+
+const HOST = process.env.HOST || '127.0.0.1'
+const PORT = Number(process.env.PORT || 4176)
+const PUBLIC_DIR = path.resolve('public')
+const POST_ID = 't3_local_preview'
+
+const MIME_TYPES = {
+  '.css': 'text/css; charset=utf-8',
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+  '.mp3': 'audio/mpeg',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.woff2': 'font/woff2',
+}
+
+// In-memory Redis & Reddit shims so full gameplay, teams, scores, and share work locally.
+const kvStore = new Map()
+const hashStore = new Map()
+const zsetStore = new Map()
+
+function getOrCreateHash(key) {
+  let map = hashStore.get(key)
+  if (!map) {
+    map = new Map()
+    hashStore.set(key, map)
+  }
+  return map
+}
+
+function getOrCreateZset(key) {
+  let map = zsetStore.get(key)
+  if (!map) {
+    map = new Map()
+    zsetStore.set(key, map)
+  }
+  return map
+}
+
+function installLocalMocks() {
+  redis.get = async key => kvStore.get(key)
+  redis.set = async (key, value) => {
+    kvStore.set(key, value)
+    return 'OK'
+  }
+  redis.hGet = async (key, field) => hashStore.get(key)?.get(field)
+  redis.hMGet = async (key, fields) => {
+    const map = hashStore.get(key)
+    return fields.map(field => map?.get(field) ?? null)
+  }
+  redis.hSet = async (key, fieldValues) => {
+    const map = getOrCreateHash(key)
+    let added = 0
+    for (const [k, v] of Object.entries(fieldValues)) {
+      if (!map.has(k)) added += 1
+      map.set(k, v)
+    }
+    return added
+  }
+  redis.hGetAll = async key => {
+    const map = hashStore.get(key)
+    return map ? Object.fromEntries(map.entries()) : {}
+  }
+  redis.hIncrBy = async (key, field, value) => {
+    const map = getOrCreateHash(key)
+    const next = Number(map.get(field) ?? 0) + value
+    map.set(field, `${next}`)
+    return next
+  }
+  redis.zAdd = async (key, ...members) => {
+    const map = getOrCreateZset(key)
+    let added = 0
+    for (const item of members) {
+      if (!map.has(item.member)) added += 1
+      map.set(item.member, item.score)
+    }
+    return added
+  }
+  redis.zScore = async (key, member) => zsetStore.get(key)?.get(member)
+  redis.zRange = async (key, start, stop, opts) => {
+    const entries = [...(zsetStore.get(key)?.entries() ?? [])].map(
+      ([member, score]) => ({member, score}),
+    )
+    entries.sort((a, b) =>
+      opts?.reverse ? b.score - a.score : a.score - b.score,
+    )
+    const s = typeof start === 'number' ? start : 0
+    const e = typeof stop === 'number' ? stop : entries.length - 1
+    return entries.slice(s, e + 1)
+  }
+
+  reddit.submitComment = async opts => ({
+    id: `t1_local_${Date.now()}`,
+    text: 'text' in opts ? opts.text : '',
+  })
+
+  // Seed realistic starter subreddit goals & top streaks for local preview.
+  const teamTotals = getOrCreateHash(`post:${POST_ID}:team_totals`)
+  teamTotals.set(DEFAULT_TEAMS[0].id, '48')
+  teamTotals.set(DEFAULT_TEAMS[1].id, '41')
+  teamTotals.set(DEFAULT_TEAMS[2].id, '33')
+  teamTotals.set(DEFAULT_TEAMS[3].id, '27')
+
+  const playerBest = getOrCreateZset(`post:${POST_ID}:player_best`)
+  playerBest.set('pixel_striker', 14)
+  playerBest.set('bark_keeper', 9)
+  playerBest.set('memes_ultra', 7)
+}
+
+function clampDim(raw, fallback) {
+  const num = Number(raw)
+  if (!Number.isFinite(num)) return fallback
+  return Math.max(280, Math.min(1280, Math.round(num)))
+}
+
+function renderPreviewShell(width, height) {
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Pawnalty Preview (${width}x${height})</title>
+    <style>
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        background: #0f172a;
+        color: #e2e8f0;
+        font-family: system-ui, -apple-system, sans-serif;
+      }
+      .bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+        font-size: 13px;
+      }
+      .bar a, .bar button {
+        color: #e2e8f0;
+        background: #1e293b;
+        border: 1px solid #334155;
+        border-radius: 999px;
+        padding: 5px 12px;
+        text-decoration: none;
+        cursor: pointer;
+        font-size: 12px;
+      }
+      .bar a.active {
+        background: #2a3fbf;
+        border-color: #60a5fa;
+        color: #ffffff;
+        font-weight: 700;
+      }
+      .frame-wrap {
+        width: ${width}px;
+        height: ${height}px;
+        border-radius: 16px;
+        overflow: hidden;
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: #000000;
+      }
+      iframe {
+        width: 100%;
+        height: 100%;
+        border: 0;
+        display: block;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="bar">
+      <span>Pawnalty Local Preview (${width}×${height})</span>
+      <a href="/?w=397&h=459" class="${width === 397 && height === 459 ? 'active' : ''}">Desktop (397×459)</a>
+      <a href="/?w=512&h=460" class="${width === 512 && height === 460 ? 'active' : ''}">Wide (512×460)</a>
+      <a href="/?w=390&h=660" class="${width === 390 && height === 660 ? 'active' : ''}">Phone (390×660)</a>
+      <a href="/splash.html">Fullscreen</a>
+    </div>
+    <div class="frame-wrap">
+      <iframe src="/splash.html" title="Pawnalty" allow="autoplay"></iframe>
+    </div>
+  </body>
+</html>`
+}
+
+async function serveStaticFile(pathname, res) {
+  const relPath = pathname.replace(/^\/+/, '')
+  const filePath = path.resolve(PUBLIC_DIR, relPath)
+  if (!filePath.startsWith(`${PUBLIC_DIR}${path.sep}`)) {
+    res.writeHead(403, {'Content-Type': 'text/plain; charset=utf-8'})
+    res.end('Forbidden')
+    return
+  }
+
+  try {
+    const info = await stat(filePath)
+    if (!info.isFile()) {
+      res.writeHead(404, {'Content-Type': 'text/plain; charset=utf-8'})
+      res.end('Not found')
+      return
+    }
+    const ext = path.extname(filePath).toLowerCase()
+    const contentType = MIME_TYPES[ext] || 'application/octet-stream'
+    const data = await readFile(filePath)
+    res.writeHead(200, {
+      'Content-Type': contentType,
+      'Cache-Control': 'no-store',
+    })
+    res.end(data)
+  } catch {
+    res.writeHead(404, {'Content-Type': 'text/plain; charset=utf-8'})
+    res.end('Not found')
+  }
+}
+
+async function handleRequest(req, res) {
+  const url = new URL(req.url ?? '/', `http://${HOST}:${PORT}`)
+  const pathname = url.pathname
+
+  if (pathname.startsWith('/api/') || pathname.startsWith('/internal/')) {
+    await runWithContext(
+      {
+        postId: POST_ID,
+        username: 'local_kicker',
+        subredditName: 'pawnalty_dev',
+      },
+      () => onReq(req, res),
+    )
+    return
+  }
+
+  if (pathname === '/' || pathname === '/index.html') {
+    const w = clampDim(url.searchParams.get('w'), 397)
+    const h = clampDim(url.searchParams.get('h'), 459)
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+    })
+    res.end(renderPreviewShell(w, h))
+    return
+  }
+
+  await serveStaticFile(pathname, res)
+}
+
+installLocalMocks()
+
+const clientCtx = await esbuild.context({
+  bundle: true,
+  entryPoints: ['src/client/splash.ts', 'src/client/game.ts'],
+  format: 'esm',
+  logLevel: 'warning',
+  outdir: 'public',
+  platform: 'browser',
+  sourcemap: 'linked',
+  target: 'es2023',
+})
+await clientCtx.rebuild()
+await clientCtx.watch()
+
+const server = createServer((req, res) => {
+  void handleRequest(req, res).catch(err => {
+    console.error(err)
+    if (!res.headersSent) {
+      res.writeHead(500, {'Content-Type': 'text/plain; charset=utf-8'})
+    }
+    res.end('Internal server error')
+  })
+})
+
+server.listen(PORT, HOST, () => {
+  console.log(
+    `Pawnalty preview listening at http://${HOST}:${PORT}/?w=397&h=459`,
+  )
+})
+
+async function shutdown() {
+  server.close()
+  await clientCtx.dispose()
+  process.exit(0)
+}
+
+process.on('SIGINT', () => {
+  void shutdown()
+})
+process.on('SIGTERM', () => {
+  void shutdown()
+})
