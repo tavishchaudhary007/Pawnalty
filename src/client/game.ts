@@ -258,8 +258,8 @@ let hasSharedRun = false
 
 let currentScreen: AppScreen = 'menu'
 let menuRafId: number | null = null
-let pickerRafId: number | null = null
 let stadiumBgRafId: number | null = null
+let pickerRenderedKey = ''
 let resizeDebounceId: number | null = null
 let hiddenStartedMs = 0
 let totalHiddenMs = 0
@@ -449,7 +449,6 @@ async function init(): Promise<void> {
       audio.stopAmbientCrowd()
       engine?.setPaused(true)
       stopMenuHeaderLoop()
-      stopPickerLoop()
       return
     }
     if (hiddenStartedMs > 0) {
@@ -462,8 +461,6 @@ async function init(): Promise<void> {
     engine?.setPaused(false)
     if (currentScreen === 'menu') {
       startMenuHeaderLoop()
-    } else if (currentScreen === 'picker') {
-      startPickerLoop()
     }
   })
 
@@ -550,13 +547,11 @@ function showScreen(screen: AppScreen): void {
 
   if (screen === 'menu') {
     startMenuHeaderLoop()
-    stopPickerLoop()
   } else if (screen === 'picker') {
     stopMenuHeaderLoop()
-    startPickerLoop()
+    renderStaticPickerBackdrop()
   } else {
     stopMenuHeaderLoop()
-    stopPickerLoop()
   }
 }
 
@@ -1448,7 +1443,7 @@ function drawMenuHeader(timeSec: number): void {
 // ---------------------------------------------------------------------------
 // Team Picker Background Canvas (Blurred pitch backdrop)
 // ---------------------------------------------------------------------------
-function resizePickerCanvas(): void {
+function resizePickerCanvas(redrawIfVisible = true): void {
   const rect = pickerBgCanvas.getBoundingClientRect()
   if (rect.width <= 0 || rect.height <= 0) return
   const dpr = Math.min(window.devicePixelRatio || 1, 2)
@@ -1457,24 +1452,20 @@ function resizePickerCanvas(): void {
   if (pickerBgCanvas.width !== targetW || pickerBgCanvas.height !== targetH) {
     pickerBgCanvas.width = targetW
     pickerBgCanvas.height = targetH
+    pickerRenderedKey = ''
+  }
+  if (redrawIfVisible && currentScreen === 'picker') {
+    renderStaticPickerBackdrop()
   }
 }
 
-function startPickerLoop(): void {
-  if (pickerRafId !== null || document.hidden) return
-  resizePickerCanvas()
-  const render = (now: number) => {
-    drawPickerBackground((now - totalHiddenMs) / 1000)
-    pickerRafId = requestAnimationFrame(render)
-  }
-  pickerRafId = requestAnimationFrame(render)
-}
-
-function stopPickerLoop(): void {
-  if (pickerRafId !== null) {
-    cancelAnimationFrame(pickerRafId)
-    pickerRafId = null
-  }
+function renderStaticPickerBackdrop(): void {
+  resizePickerCanvas(false)
+  const key = `${pickerBgCanvas.width}x${pickerBgCanvas.height}`
+  if (pickerBgCanvas.width <= 0 || pickerBgCanvas.height <= 0) return
+  if (pickerRenderedKey === key) return
+  drawPickerBackground(0)
+  pickerRenderedKey = key
 }
 
 function scheduleStadiumBackdropRender(): void {

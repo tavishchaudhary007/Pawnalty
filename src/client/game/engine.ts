@@ -1377,7 +1377,6 @@ export class PenaltyGameEngine {
     const bleedX = 320
 
     tCtx.save()
-    tCtx.filter = 'blur(5px)'
     tCtx.translate(layout.offsetX, layout.offsetY)
     tCtx.scale(layout.scale, layout.scale)
     tCtx.beginPath()
