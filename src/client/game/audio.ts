@@ -3,6 +3,17 @@ const OPENING_PENDING_KEY = 'pawnalty-opening-pending'
 const OPENING_SOUND_URL = 'opening-sound.mp3'
 const CROWD_AMBIENCE_URL = 'crowd-ambience.mp3'
 const GOAL_CHEER_URL = 'goal-cheer.mp3'
+const GOAL_NOTES_BEST = [523.25, 659.25, 783.99, 1046.5] as const
+const GOAL_NOTES_STD = [523.25, 659.25, 783.99] as const
+const LAUGH_PITCHES = [380, 440, 410, 480] as const
+const POST_CLANG_FREQS = [430, 885, 1340] as const
+const PARADE_NOTES = [523.25, 659.25, 783.99, 1046.5] as const
+const CATCH_OFFSETS = [0, 0.085, 0.17] as const
+const SYMBOL_SEMITONES = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21] as const
+const SYMBOL_HARMONICS = [
+  [1, 0.16, 0.24],
+  [2, 0.06, 0.17],
+] as const
 
 /**
  * Sound effects & stadium crowd audio controller for Pawnalty:
@@ -17,6 +28,8 @@ export class SoundEffects {
   private ambientWanted = false
   private ambientBuffer: AudioBuffer | null = null
   private goalCheerBuffer: AudioBuffer | null = null
+  private netSwishBuffer: AudioBuffer | null = null
+  private sniffBuffer: AudioBuffer | null = null
   private crowdAssetsPromise: Promise<void> | null = null
   private ambientNode: AudioBufferSourceNode | null = null
 
@@ -258,7 +271,10 @@ export class SoundEffects {
 
     const now = ctx.currentTime
     const noise = ctx.createBufferSource()
-    noise.buffer = createNoiseBuffer(ctx, 0.22)
+    if (!this.netSwishBuffer) {
+      this.netSwishBuffer = createNoiseBuffer(ctx, 0.22)
+    }
+    noise.buffer = this.netSwishBuffer
 
     const filter = ctx.createBiquadFilter()
     filter.type = 'bandpass'
@@ -303,10 +319,9 @@ export class SoundEffects {
       void this.preloadCrowdAssets(ctx)
     }
 
-    const notes = isNewBest
-      ? [523.25, 659.25, 783.99, 1046.5]
-      : [523.25, 659.25, 783.99]
-    notes.forEach((freq, idx) => {
+    const notes = isNewBest ? GOAL_NOTES_BEST : GOAL_NOTES_STD
+    for (let idx = 0; idx < notes.length; idx++) {
+      const freq = notes[idx] ?? 523.25
       const osc = ctx.createOscillator()
       const gain = ctx.createGain()
       const start = now + idx * 0.065
@@ -318,7 +333,7 @@ export class SoundEffects {
       gain.connect(ctx.destination)
       osc.start(start)
       osc.stop(start + 0.26)
-    })
+    }
   }
 
   /** Disappointed stadium "ohh" on save or miss. */
@@ -381,10 +396,10 @@ export class SoundEffects {
     if (!ctx) return
 
     const now = ctx.currentTime
-    const pitches = [380, 440, 410, 480]
-    pitches.forEach((p, idx) => {
+    for (let idx = 0; idx < LAUGH_PITCHES.length; idx++) {
+      const p = LAUGH_PITCHES[idx] ?? 380
       triggerSingleBark(ctx, now + idx * 0.11, p, p * 0.55, 0.09, 0.16)
-    })
+    }
   }
 
   /** Sad whimper & sniffle when keeper is crying (10+) or wailing (25+). */
@@ -415,7 +430,10 @@ export class SoundEffects {
 
     // Soft sniffle burst.
     const sniff = ctx.createBufferSource()
-    sniff.buffer = createNoiseBuffer(ctx, 0.09)
+    if (!this.sniffBuffer) {
+      this.sniffBuffer = createNoiseBuffer(ctx, 0.09)
+    }
+    sniff.buffer = this.sniffBuffer
     const hp = ctx.createBiquadFilter()
     hp.type = 'bandpass'
     hp.frequency.value = 1800
@@ -434,7 +452,7 @@ export class SoundEffects {
     if (!ctx) return
 
     const now = ctx.currentTime
-    for (const freq of [430, 885, 1340]) {
+    for (const freq of POST_CLANG_FREQS) {
       const osc = ctx.createOscillator()
       const gain = ctx.createGain()
       osc.type = 'triangle'
@@ -456,8 +474,8 @@ export class SoundEffects {
     if (ctx.state === 'suspended') void ctx.resume()
 
     const now = ctx.currentTime
-    const notes = [523.25, 659.25, 783.99, 1046.5]
-    notes.forEach((freq, idx) => {
+    for (let idx = 0; idx < PARADE_NOTES.length; idx++) {
+      const freq = PARADE_NOTES[idx] ?? 523.25
       const start = now + 0.08 + idx * 0.09
       const osc = ctx.createOscillator()
       const gain = ctx.createGain()
@@ -470,7 +488,7 @@ export class SoundEffects {
       gain.connect(ctx.destination)
       osc.start(start)
       osc.stop(start + 0.3)
-    })
+    }
   }
 
   /** Low shudder thud when the keeper hugs and shakes the caught ball. */
@@ -481,7 +499,7 @@ export class SoundEffects {
     if (ctx.state === 'suspended') void ctx.resume()
 
     const now = ctx.currentTime
-    for (const offset of [0, 0.085, 0.17]) {
+    for (const offset of CATCH_OFFSETS) {
       const t = now + offset
       const osc = ctx.createOscillator()
       const gain = ctx.createGain()
@@ -505,8 +523,7 @@ export class SoundEffects {
     if (ctx.state === 'suspended') void ctx.resume()
 
     const now = ctx.currentTime
-    const semitones = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21]
-    const step = semitones[index % semitones.length] ?? 0
+    const step = SYMBOL_SEMITONES[index % SYMBOL_SEMITONES.length] ?? 0
     const chimeFreq = 523.25 * 2 ** (step / 12)
 
     // Short upward pop burst for the symbol shake onset.
@@ -523,10 +540,7 @@ export class SoundEffects {
     popOsc.stop(now + 0.065)
 
     // Bright chime + soft harmonic shimmer as it converts into the team crest.
-    for (const [mult, peak, dur] of [
-      [1, 0.16, 0.24],
-      [2, 0.06, 0.17],
-    ] as const) {
+    for (const [mult, peak, dur] of SYMBOL_HARMONICS) {
       const osc = ctx.createOscillator()
       const gain = ctx.createGain()
       osc.type = mult === 1 ? 'triangle' : 'sine'
@@ -567,6 +581,8 @@ export class SoundEffects {
     if (!AudioCtx) return null
     try {
       this.ctx = new AudioCtx()
+      this.netSwishBuffer = createNoiseBuffer(this.ctx, 0.22)
+      this.sniffBuffer = createNoiseBuffer(this.ctx, 0.09)
       void this.preloadCrowdAssets(this.ctx)
       return this.ctx
     } catch {

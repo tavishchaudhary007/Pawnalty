@@ -78,11 +78,15 @@ const KEEPER_HIT_PARTS = [
 ] as const
 
 type ProjectedPoint = {x: number; y: number; scale: number}
+type BallStagePos = {x: number; y: number; r: number}
+
+const POST_BLOCK_SPARK_ANGLES = [-2.4, -0.7, 0.4, 2.7] as const
 
 const SCRATCH_PT_A: ProjectedPoint = {x: 0, y: 0, scale: 0}
 const SCRATCH_PT_B: ProjectedPoint = {x: 0, y: 0, scale: 0}
 const SCRATCH_PT_C: ProjectedPoint = {x: 0, y: 0, scale: 0}
 const SCRATCH_PT_D: ProjectedPoint = {x: 0, y: 0, scale: 0}
+const SCRATCH_BALL_POS_A: BallStagePos = {x: 0, y: 0, r: 0}
 const SCRATCH_GOAL_FBL: ProjectedPoint = {x: 0, y: 0, scale: 0}
 const SCRATCH_GOAL_FTL: ProjectedPoint = {x: 0, y: 0, scale: 0}
 const SCRATCH_GOAL_FBR: ProjectedPoint = {x: 0, y: 0, scale: 0}
@@ -285,6 +289,8 @@ export class PenaltyGameEngine {
   private cachedHazeGrad: CanvasGradient | null = null
   private cachedHazeTop = Number.NaN
   private cachedHazeHoardingTopY = Number.NaN
+  private cachedSurgeGrad: CanvasGradient | null = null
+  private cachedSurgeHoardingTopY = Number.NaN
   private cachedFarTurfGrad: CanvasGradient | null = null
   private cachedFarTurfPitchTopY = Number.NaN
   private pitchCacheCanvas: HTMLCanvasElement | null = null
@@ -293,7 +299,9 @@ export class PenaltyGameEngine {
   private netCacheKey = ''
   private netSpringDirty = false
   private readonly netDots: NetBallDot[] = []
+  private readonly netDotPool: NetBallDot[] = []
   private readonly bursts: BurstItem[] = []
+  private readonly burstPool: BurstItem[] = []
   private readonly milestoneParades: MilestoneParade[] = []
 
   constructor(
@@ -348,7 +356,19 @@ export class PenaltyGameEngine {
     this.netBulgeTimer = 0
     this.gameOverFade = 0
     this.keeperPatrolPhase = 0
+    for (let i = 0; i < this.netDots.length; i++) {
+      const dot = this.netDots[i]
+      if (!dot) continue
+      delete dot.pendingUntil
+      delete dot.crestDelay
+      delete dot.soundPlayed
+      this.netDotPool.push(dot)
+    }
     this.netDots.length = 0
+    for (let i = 0; i < this.bursts.length; i++) {
+      const burst = this.bursts[i]
+      if (burst) this.burstPool.push(burst)
+    }
     this.bursts.length = 0
     this.milestoneParades.length = 0
     this.resetNet()
@@ -496,19 +516,17 @@ export class PenaltyGameEngine {
   private resetForNextKick(preserveGoalReaction = false): void {
     this.phase = 'ready'
     this.phaseTimer = 0
-    this.ball = createIdleBall()
+    resetBallInPlace(this.ball)
     // Start pop animation at 0.2 so the football is visible immediately from frame 1.
     this.ball.spawnPop = 0.2
     const goalReactTimer = preserveGoalReaction ? this.keeper.goalReactTimer : 0
-    this.keeper = {
-      ...createIdleKeeper(),
-      mood: getMoodForGoals(this.streak),
-      goalReactTimer,
-    }
+    resetKeeperInPlace(this.keeper)
+    this.keeper.mood = getMoodForGoals(this.streak)
+    this.keeper.goalReactTimer = goalReactTimer
     this.updateKeeperPatrol(0)
     this.activePointerId = null
     this.chargeProgress = 0
-    this.swipePoints = []
+    this.swipePoints.length = 0
   }
 
   private resetNet(): void {
@@ -641,39 +659,36 @@ export class PenaltyGameEngine {
     const gravity = 1.85
     const vz0 = (targetZ + 0.5 * gravity * duration * duration) / duration
 
-    this.ball = {
-      wx: 0,
-      wy: 0,
-      wz: 0,
-      vx0,
-      bendAccel,
-      vz0,
-      gravity,
-      flightTime: 0,
-      flightDuration: duration,
-      targetZ,
-      power,
-      bend,
-      rotAngle: 0,
-      spinRate: (bend * 12 + aimX * 4) * 1.6,
-      resolvedOutcome: 'pending',
-      deflectVx: 0,
-      deflectVy: 0,
-      deflectVz: 0,
-      spawnPop: 1,
-    }
+    const b = this.ball
+    b.wx = 0
+    b.wy = 0
+    b.wz = 0
+    b.vx0 = vx0
+    b.bendAccel = bendAccel
+    b.vz0 = vz0
+    b.gravity = gravity
+    b.flightTime = 0
+    b.flightDuration = duration
+    b.targetZ = targetZ
+    b.power = power
+    b.bend = bend
+    b.rotAngle = 0
+    b.spinRate = (bend * 12 + aimX * 4) * 1.6
+    b.resolvedOutcome = 'pending'
+    b.deflectVx = 0
+    b.deflectVy = 0
+    b.deflectVz = 0
+    b.spawnPop = 1
 
     // Keeper freezes at its current position once the ball is kicked.
-    this.keeper = {
-      ...this.keeper,
-      wz: 0,
-      hopOffset: 0,
-      lean: 0,
-      squashX: 1,
-      squashY: 1,
-      pose: 'idle',
-      tauntElapsed: 0,
-    }
+    const k = this.keeper
+    k.wz = 0
+    k.hopOffset = 0
+    k.lean = 0
+    k.squashX = 1
+    k.squashY = 1
+    k.pose = 'idle'
+    k.tauntElapsed = 0
   }
 
   private update(dt: number): void {
@@ -893,13 +908,17 @@ export class PenaltyGameEngine {
     this.goalBadgeShrink = 0
     this.crowdCheerTimer = 1.55
     this.netBulgeTimer = 0.35
-    this.netBulgeCenter = {wx: hitWx, wz: hitWz}
+    this.netBulgeCenter.wx = hitWx
+    this.netBulgeCenter.wz = hitWz
     this.impactNet(hitWx, hitWz, b.power)
 
-    this.netDots.push({
-      wx: hitWx,
-      wz: hitWz,
-    })
+    const dot = this.netDotPool.pop() ?? {wx: hitWx, wz: hitWz}
+    dot.wx = hitWx
+    dot.wz = hitWz
+    delete dot.pendingUntil
+    delete dot.crestDelay
+    delete dot.soundPlayed
+    this.netDots.push(dot)
 
     this.audio.playGoalCheer(beatBest)
     if (offWoodwork) {
@@ -940,13 +959,15 @@ export class PenaltyGameEngine {
     this.saveFlashBurstFired = false
     this.crowdCheerTimer = 0
     const view = this.getCameraView()
-    const hitPt = project(
+    const hitPt = projectInto(
       this.keeper.wx,
       0.95,
       clamp(this.ball.wz, 0.24, 0.75),
       view,
+      SCRATCH_PT_A,
     )
-    this.starburstPt = {x: hitPt.x, y: hitPt.y}
+    this.starburstPt.x = hitPt.x
+    this.starburstPt.y = hitPt.y
 
     this.triggerShake(0.28, 7.5)
     this.audio.playCrowdOhh(true)
@@ -964,8 +985,9 @@ export class PenaltyGameEngine {
     this.saveFlashBurstFired = false
     this.crowdCheerTimer = 0
     const view = this.getCameraView()
-    const goalCenter = project(0, 0.98, 0.5, view)
-    this.starburstPt = {x: goalCenter.x, y: goalCenter.y}
+    const goalCenter = projectInto(0, 0.98, 0.5, view, SCRATCH_PT_A)
+    this.starburstPt.x = goalCenter.x
+    this.starburstPt.y = goalCenter.y
 
     if (hitWoodwork) {
       this.audio.playPostClang()
@@ -1093,22 +1115,64 @@ export class PenaltyGameEngine {
   }
 
   private scheduleNetDotConversion(startDelay: number): void {
-    for (const dot of this.netDots) {
-      delete dot.pendingUntil
-    }
     const count = this.netDots.length
     const step =
       count <= 1 ? 0 : clamp(1.32 / Math.max(1, count - 1), 0.08, 0.24)
-    this.netDots.forEach((dot, idx) => {
+    for (let idx = 0; idx < count; idx++) {
+      const dot = this.netDots[idx]
+      if (!dot) continue
+      delete dot.pendingUntil
       dot.crestDelay = startDelay + idx * step
       dot.soundPlayed = false
-    })
+    }
   }
 
   private getCrestConversionEndDelay(): number {
     if (this.netDots.length === 0) return 0.72
     const lastDelay = this.netDots[this.netDots.length - 1]?.crestDelay ?? 0
     return lastDelay + 0.62
+  }
+
+  private pushBurst(
+    kind: 'dot' | 'crest',
+    x: number,
+    y: number,
+    vx: number,
+    vy: number,
+    size: number,
+    maxLife: number,
+    vRot: number,
+    floatMode = false,
+  ): void {
+    const b = this.burstPool.pop()
+    if (b) {
+      b.kind = kind
+      b.x = x
+      b.y = y
+      b.vx = vx
+      b.vy = vy
+      b.size = size
+      b.life = 0
+      b.maxLife = maxLife
+      b.rot = 0
+      b.vRot = vRot
+      b.floatMode = floatMode
+      this.bursts.push(b)
+      return
+    }
+    this.bursts.push({
+      kind,
+      x,
+      y,
+      vx,
+      vy,
+      size,
+      life: 0,
+      maxLife,
+      rot: 0,
+      vRot,
+      floatMode,
+    })
   }
 
   private startCatchShakeAndCrestConversion(): void {
@@ -1123,18 +1187,17 @@ export class PenaltyGameEngine {
     for (let i = 0; i < 10; i++) {
       const a = (Math.PI * 2 * i) / 10 + 0.15
       const speed = 62 + Math.random() * 48
-      this.bursts.push({
-        kind: 'dot',
-        x: this.starburstPt.x,
-        y: this.starburstPt.y,
-        vx: Math.cos(a) * speed,
-        vy: Math.sin(a) * speed,
-        size: 2.8 + Math.random() * 1.4,
-        life: 0,
-        maxLife: 0.48 + Math.random() * 0.14,
-        rot: 0,
-        vRot: 0,
-      })
+      this.pushBurst(
+        'dot',
+        this.starburstPt.x,
+        this.starburstPt.y,
+        Math.cos(a) * speed,
+        Math.sin(a) * speed,
+        2.8 + Math.random() * 1.4,
+        0.48 + Math.random() * 0.14,
+        0,
+        false,
+      )
     }
   }
 
@@ -1166,35 +1229,32 @@ export class PenaltyGameEngine {
       const speed = longFloat
         ? 55 + Math.random() * 65
         : 95 + Math.random() * 90
-      this.bursts.push({
-        kind: 'crest',
-        x: cx,
-        y: cy,
-        vx: Math.cos(a) * speed,
-        vy: Math.sin(a) * speed - (longFloat ? 25 : 55),
-        size: longFloat ? 14 + Math.random() * 3 : 13 + Math.random() * 4,
-        life: 0,
-        maxLife: longFloat ? 4.2 : 0.95 + Math.random() * 0.3,
-        rot: 0,
-        vRot: (Math.random() - 0.5) * (longFloat ? 1.5 : 4),
-        floatMode: longFloat,
-      })
+      this.pushBurst(
+        'crest',
+        cx,
+        cy,
+        Math.cos(a) * speed,
+        Math.sin(a) * speed - (longFloat ? 25 : 55),
+        longFloat ? 14 + Math.random() * 3 : 13 + Math.random() * 4,
+        longFloat ? 4.2 : 0.95 + Math.random() * 0.3,
+        (Math.random() - 0.5) * (longFloat ? 1.5 : 4),
+        longFloat,
+      )
     }
     for (let i = 0; i < 24; i++) {
       const a = Math.random() * Math.PI * 2
       const speed = 70 + Math.random() * 140
-      this.bursts.push({
-        kind: 'dot',
-        x: cx,
-        y: cy,
-        vx: Math.cos(a) * speed,
-        vy: Math.sin(a) * speed - 45,
-        size: 3 + Math.random() * 3.5,
-        life: 0,
-        maxLife: 0.78 + Math.random() * 0.35,
-        rot: 0,
-        vRot: 0,
-      })
+      this.pushBurst(
+        'dot',
+        cx,
+        cy,
+        Math.cos(a) * speed,
+        Math.sin(a) * speed - 45,
+        3 + Math.random() * 3.5,
+        0.78 + Math.random() * 0.35,
+        0,
+        false,
+      )
     }
   }
 
@@ -1268,6 +1328,7 @@ export class PenaltyGameEngine {
       b.life += dt
       if (b.life >= b.maxLife) {
         this.bursts.splice(i, 1)
+        this.burstPool.push(b)
         continue
       }
       b.x += b.vx * dt
@@ -1646,7 +1707,6 @@ export class PenaltyGameEngine {
     let hazeGrad: CanvasGradient
     if (
       ctx === this.ctx &&
-      !isDynamicCheer &&
       this.cachedHazeGrad &&
       this.cachedHazeTop === hazeTop &&
       this.cachedHazeHoardingTopY === hoardingTopY
@@ -1655,15 +1715,18 @@ export class PenaltyGameEngine {
     } else {
       hazeGrad = ctx.createLinearGradient(0, hazeTop, 0, hoardingTopY)
       hazeGrad.addColorStop(0, 'rgba(241, 224, 185, 0)')
-      hazeGrad.addColorStop(1, `rgba(241, 224, 185, ${hazeAlpha})`)
-      if (ctx === this.ctx && !isDynamicCheer) {
+      hazeGrad.addColorStop(1, 'rgba(241, 224, 185, 1)')
+      if (ctx === this.ctx) {
         this.cachedHazeGrad = hazeGrad
         this.cachedHazeTop = hazeTop
         this.cachedHazeHoardingTopY = hoardingTopY
       }
     }
+    const prevAlpha = ctx.globalAlpha
+    ctx.globalAlpha = prevAlpha * hazeAlpha
     ctx.fillStyle = hazeGrad
     ctx.fillRect(-bleedX, hazeTop, STAGE_W + bleedX * 2, hoardingTopY - hazeTop)
+    ctx.globalAlpha = prevAlpha
 
     // Cohesive bokeh stadium cheer bursts & camera flashes when a goal is scored.
     if (ctx === this.ctx && this.crowdCheerTimer > 0) {
@@ -1750,18 +1813,25 @@ export class PenaltyGameEngine {
     ctx.clip()
 
     // 1. Soft radial golden stadium light surge rising across the far stands.
-    const surgeGrad = ctx.createRadialGradient(
-      STAGE_W / 2,
-      hoardingTopY,
-      20,
-      STAGE_W / 2,
-      hoardingTopY * 0.45,
-      STAGE_W * 0.95,
-    )
-    surgeGrad.addColorStop(0, `rgba(255, 249, 210, ${0.34 * cheer})`)
-    surgeGrad.addColorStop(1, 'rgba(255, 245, 195, 0)')
+    let surgeGrad = this.cachedSurgeGrad
+    if (!surgeGrad || this.cachedSurgeHoardingTopY !== hoardingTopY) {
+      surgeGrad = ctx.createRadialGradient(
+        STAGE_W / 2,
+        hoardingTopY,
+        20,
+        STAGE_W / 2,
+        hoardingTopY * 0.45,
+        STAGE_W * 0.95,
+      )
+      surgeGrad.addColorStop(0, 'rgba(255, 249, 210, 1)')
+      surgeGrad.addColorStop(1, 'rgba(255, 245, 195, 0)')
+      this.cachedSurgeGrad = surgeGrad
+      this.cachedSurgeHoardingTopY = hoardingTopY
+    }
+    ctx.globalAlpha = 0.34 * cheer
     ctx.fillStyle = surgeGrad
     ctx.fillRect(-bleedX, 0, STAGE_W + bleedX * 2, hoardingTopY)
+    ctx.globalAlpha = 1
 
     // 2. Blurred leaping bokeh lights & team-colored cheer wave inside the stands.
     const teamColor = this.yourTeam?.color ?? '#22c55e'
@@ -2376,7 +2446,13 @@ export class PenaltyGameEngine {
         continue
       }
 
-      const dotPos = getBallStagePos(dot.wx, view.goalSettleWy, dot.wz, view)
+      const dotPos = getBallStagePosInto(
+        dot.wx,
+        view.goalSettleWy,
+        dot.wz,
+        view,
+        SCRATCH_BALL_POS_A,
+      )
 
       if (!converting || !this.yourTeam) {
         ctx.fillStyle = '#ffffff'
@@ -2484,11 +2560,12 @@ export class PenaltyGameEngine {
     const badgeScale = popScale * shrinkScale
     if (badgeScale <= 0.04) return
 
-    const pt = getBallStagePos(
+    const pt = getBallStagePosInto(
       this.goalBadgeWx,
       view.goalSettleWy,
       this.goalBadgeWz,
       view,
+      SCRATCH_BALL_POS_A,
     )
 
     ctx.save()
@@ -2512,7 +2589,7 @@ export class PenaltyGameEngine {
 
   private drawInPlayKeeper(elapsedSec: number, view: CameraView): void {
     const k = this.keeper
-    const pt = project(k.wx, 0.95, k.wz, view)
+    const pt = projectInto(k.wx, 0.95, k.wz, view, SCRATCH_PT_A)
     drawDogKeeper(this.ctx, pt.x, pt.y, view.keeperScale, {
       breed: this.rivalTeam?.breed ?? 'hound',
       kitColor: this.rivalTeam?.color ?? '#19b5a5',
@@ -2542,7 +2619,7 @@ export class PenaltyGameEngine {
       ctx.strokeStyle = '#ffffff'
       ctx.lineWidth = 2.6
       ctx.lineCap = 'round'
-      for (const angle of [-2.4, -0.7, 0.4, 2.7]) {
+      for (const angle of POST_BLOCK_SPARK_ANGLES) {
         const r1 = 22 + progress * 10
         const r2 = r1 + 8
         ctx.beginPath()
@@ -2620,8 +2697,8 @@ export class PenaltyGameEngine {
       return
     }
 
-    const pos = getBallStagePos(b.wx, b.wy, b.wz, view)
-    const shadowPt = project(b.wx, b.wy, 0, view)
+    const pos = getBallStagePosInto(b.wx, b.wy, b.wz, view, SCRATCH_BALL_POS_A)
+    const shadowPt = projectInto(b.wx, b.wy, 0, view, SCRATCH_PT_B)
     if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return
 
     // Forced-perspective huge foreground ball shrinking fast with depth (46px -> 14px)!
@@ -2875,15 +2952,19 @@ export function project(
   return projectInto(wx, wy, wz, view, out)
 }
 
-function getBallStagePos(
+function getBallStagePosInto(
   wx: number,
   wy: number,
   wz: number,
-  view: CameraView = DEFAULT_CAMERA_VIEW,
-): {x: number; y: number; r: number} {
-  const pt = project(wx, wy, wz, view)
+  view: CameraView,
+  out: BallStagePos,
+): BallStagePos {
+  projectInto(wx, wy, wz, view, SCRATCH_PT_C)
   const r = view.ballRadius / (1 + view.depthScale * Math.max(0, wy))
-  return {x: pt.x, y: pt.y - r * 0.45, r}
+  out.x = SCRATCH_PT_C.x
+  out.y = SCRATCH_PT_C.y - r * 0.45
+  out.r = r
+  return out
 }
 
 function lerp(a: number, b: number, t: number): number {
@@ -2894,6 +2975,29 @@ function easeOutBack(t: number): number {
   const c1 = 1.70158
   const c3 = c1 + 1
   return 1 + c3 * (t - 1) ** 3 + c1 * (t - 1) ** 2
+}
+
+function resetBallInPlace(b: BallState): BallState {
+  b.wx = 0
+  b.wy = 0
+  b.wz = 0
+  b.vx0 = 0
+  b.bendAccel = 0
+  b.vz0 = 0
+  b.gravity = 1.85
+  b.flightTime = 0
+  b.flightDuration = 0.5
+  b.targetZ = 0.4
+  b.power = 0.7
+  b.bend = 0
+  b.rotAngle = 0
+  b.spinRate = 0
+  b.resolvedOutcome = 'pending'
+  b.deflectVx = 0
+  b.deflectVy = 0
+  b.deflectVz = 0
+  b.spawnPop = 1
+  return b
 }
 
 function createIdleBall(): BallState {
@@ -2918,6 +3022,27 @@ function createIdleBall(): BallState {
     deflectVz: 0,
     spawnPop: 1,
   }
+}
+
+function resetKeeperInPlace(k: KeeperState): KeeperState {
+  k.wx = 0
+  k.wz = 0
+  k.hopOffset = 0
+  k.diveTargetX = 0
+  k.diveTargetZ = 0.25
+  k.diveDir = 1
+  k.lean = 0
+  k.squashX = 1
+  k.squashY = 1
+  k.reactionElapsed = 0
+  k.reactionDelay = 0.25
+  k.diveSpeed = 1.5
+  k.pose = 'idle'
+  k.mood = 'ready'
+  k.tauntElapsed = 0
+  k.goalReactTimer = 0
+  k.endingPose = 'ending_smug'
+  return k
 }
 
 function createIdleKeeper(): KeeperState {

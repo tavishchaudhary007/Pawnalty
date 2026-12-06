@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {formatFullGoals, formatShortGoals} from '../../shared/api.ts'
+import type {SoundEffects} from './audio.ts'
 import {
   analyzeSwipe,
   computeKeeperPatrolX,
@@ -17,6 +18,7 @@ import {
   getCameraView,
   getStageLayout,
   isShotCaughtByKeeper,
+  PenaltyGameEngine,
   project,
   STAGE_W,
 } from './engine.ts'
@@ -281,4 +283,233 @@ test('milestone parades scale animal counts cleanly across 10, 20, 30, 40, 50, 6
   assert.equal(getMilestoneAnimalCount(40), 4)
   assert.equal(getMilestoneAnimalCount(50), 5)
   assert.equal(getMilestoneAnimalCount(60), 6)
+})
+
+test('PenaltyGameEngine in-place state reuse resets cleanly across 10th-goal parade, save, miss, and restart', () => {
+  const noop = () => {}
+  const gradStub = {addColorStop: noop}
+  const fakeCtx = new Proxy(
+    {
+      globalAlpha: 1,
+      fillStyle: '#000',
+      strokeStyle: '#000',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      font: '12px sans-serif',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+      filter: 'none',
+      createLinearGradient: () => gradStub,
+      createRadialGradient: () => gradStub,
+      measureText: () => ({width: 40}),
+    },
+    {
+      get(target, prop) {
+        if (prop in target)
+          return (target as Record<PropertyKey, unknown>)[prop]
+        return noop
+      },
+    },
+  ) as unknown as CanvasRenderingContext2D
+
+  const fakeCanvas = {
+    width: 390,
+    height: 660,
+    getContext: () => fakeCtx,
+    addEventListener: noop,
+    getBoundingClientRect: () => ({left: 0, top: 0, width: 390, height: 660}),
+    setPointerCapture: noop,
+    releasePointerCapture: noop,
+  } as unknown as HTMLCanvasElement
+
+  let paradeFanfares = 0
+  let cheerCount = 0
+  let whimperCount = 0
+  const fakeAudio = {
+    playWhistle: noop,
+    playKick: noop,
+    playGoalCheer: () => {
+      cheerCount++
+    },
+    playCrowdOhh: noop,
+    playBark: noop,
+    playLaughBark: noop,
+    playWhimper: () => {
+      whimperCount++
+    },
+    playPostClang: noop,
+    playParadeFanfare: () => {
+      paradeFanfares++
+    },
+    playCatchShake: noop,
+    playSymbolPop: noop,
+    unlock: noop,
+  } as unknown as SoundEffects
+
+  const prevWindow = (globalThis as {window?: unknown}).window
+  const prevRaf = (globalThis as {requestAnimationFrame?: unknown})
+    .requestAnimationFrame
+  const prevCancelRaf = (globalThis as {cancelAnimationFrame?: unknown})
+    .cancelAnimationFrame
+  ;(globalThis as {window?: unknown}).window = {devicePixelRatio: 1}
+  ;(globalThis as {requestAnimationFrame?: unknown}).requestAnimationFrame =
+    () => 1
+  ;(globalThis as {cancelAnimationFrame?: unknown}).cancelAnimationFrame = noop
+
+  try {
+    const goals: number[] = []
+    const ends: Array<{streak: number; reason: string}> = []
+    const engine = new PenaltyGameEngine(fakeCanvas, fakeAudio, {
+      onGoalScored: streak => goals.push(streak),
+      onShotStart: noop,
+      onRoundEnd: res => ends.push(res),
+    })
+
+    const yourTeam = {
+      id: 'memes',
+      name: 'r/memes',
+      iconUrl: null,
+      breed: 'corgi' as const,
+      crestStyle: 'flame' as const,
+      color: '#ff4500',
+      accent: '#ffc83d',
+      goals: 10,
+      members: 1,
+    }
+    const rivalTeam = {
+      ...yourTeam,
+      id: 'gaming',
+      name: 'r/gaming',
+      breed: 'hound' as const,
+      crestStyle: 'star' as const,
+      color: '#19b5a5',
+    }
+
+    type TestEngineInternal = {
+      phase: string
+      streak: number
+      netDots: Array<{wx: number; wz: number; crestDelay?: number}>
+      bursts: Array<{floatMode?: boolean}>
+      milestoneParades: Array<{milestone: number; elapsed: number}>
+      ball: {
+        wx: number
+        wy: number
+        wz: number
+        flightTime: number
+        resolvedOutcome: string
+        spawnPop: number
+      }
+      keeper: {
+        wx: number
+        pose: string
+        mood: string
+        lean: number
+        squashX: number
+        squashY: number
+        goalReactTimer: number
+      }
+      launchShot: (aimX: number, power: number, bend: number) => void
+      update: (dt: number) => void
+    }
+    const internal = engine as unknown as TestEngineInternal & {
+      keeperPatrolPhase: number
+    }
+
+    const predictKeeperXAtCross = (power: number) => {
+      const dur = Math.max(0.38, Math.min(0.59, 0.68 - 0.24 * power))
+      const freq = getKeeperSweepFrequency(internal.streak)
+      const crossPhase =
+        internal.keeperPatrolPhase + Math.PI * freq * (dur * 0.95)
+      return computeKeeperPatrolX(crossPhase, -1, 2)
+    }
+
+    const stepUntil = (pred: () => boolean, maxSteps = 400) => {
+      for (let i = 0; i < maxSteps && !pred(); i++) {
+        internal.update(1 / 60)
+      }
+      assert.equal(pred(), true, 'Timed out waiting for engine state')
+    }
+
+    engine.startNewRun({yourTeam, rivalTeam, previousBest: 5})
+
+    // 1. Score 10 consecutive goals and trigger 10th-goal parade + wail transition.
+    for (let g = 1; g <= 10; g++) {
+      assert.equal(internal.phase, 'ready')
+      const predictedKeeperX = predictKeeperXAtCross(0.72)
+      const openSide = predictedKeeperX >= 0 ? -0.82 : 0.82
+      internal.launchShot(openSide, 0.72, 0)
+      stepUntil(() => internal.streak === g)
+      assert.equal(internal.phase, 'ready')
+      assert.equal(internal.ball.wx, 0)
+      assert.equal(internal.ball.wy, 0)
+      assert.equal(internal.ball.resolvedOutcome, 'pending')
+    }
+    assert.equal(goals.length, 10)
+    assert.equal(cheerCount, 10)
+    assert.equal(paradeFanfares, 1)
+    assert.equal(whimperCount, 1)
+    assert.equal(internal.netDots.length, 10)
+    assert.equal(internal.milestoneParades.length, 1)
+    assert.equal(internal.milestoneParades[0]?.milestone, 10)
+    internal.update(0.25)
+    assert.ok((internal.milestoneParades[0]?.elapsed ?? 0) > 0.2)
+
+    // 2. Trigger a save right at the keeper -> verify bursts + game_over callback.
+    internal.launchShot(predictKeeperXAtCross(0.72), 0.72, 0)
+    stepUntil(() => internal.phase === 'post_shot')
+    assert.equal(internal.ball.resolvedOutcome, 'saved')
+    assert.equal(internal.keeper.pose, 'block')
+    stepUntil(() => internal.bursts.length > 0, 200)
+    stepUntil(() => ends.length === 1, 600)
+    assert.equal(ends[0]?.streak, 10)
+    assert.equal(ends[0]?.reason, 'Saved by the keeper!')
+
+    // 3. Restart -> confirm zero leaked timers, bursts, parade, ball/keeper, or net dots.
+    engine.startNewRun({yourTeam, rivalTeam, previousBest: 10})
+    assert.equal(internal.phase, 'ready')
+    assert.equal(internal.streak, 0)
+    assert.equal(internal.netDots.length, 0)
+    assert.equal(internal.bursts.length, 0)
+    assert.equal(internal.milestoneParades.length, 0)
+    assert.equal(internal.ball.wx, 0)
+    assert.equal(internal.ball.wy, 0)
+    assert.equal(internal.ball.wz, 0)
+    assert.equal(internal.ball.flightTime, 0)
+    assert.equal(internal.ball.resolvedOutcome, 'pending')
+    assert.equal(internal.ball.spawnPop, 0.2)
+    assert.equal(internal.keeper.pose, 'idle')
+    assert.equal(internal.keeper.mood, 'ready')
+    assert.equal(internal.keeper.goalReactTimer, 0)
+    assert.equal(internal.keeper.lean, 0)
+    assert.equal(internal.keeper.squashX, 1.065)
+    assert.equal(internal.keeper.squashY, 0.935)
+
+    // 4. Trigger a wide miss -> verify bursts mid-post_shot, restart mid-burst clears pool cleanly,
+    //    then complete another miss -> game_over and restart + score.
+    internal.launchShot(1.38, 0.75, 0)
+    stepUntil(() => internal.bursts.length > 0, 200)
+    assert.equal(internal.ball.resolvedOutcome, 'miss')
+    engine.startNewRun({yourTeam, rivalTeam, previousBest: 10})
+    assert.equal(internal.bursts.length, 0)
+
+    internal.launchShot(1.38, 0.75, 0)
+    stepUntil(() => ends.length === 2, 400)
+    assert.equal(ends[1]?.streak, 0)
+    assert.equal(ends[1]?.reason, 'Wide of the post!')
+
+    engine.startNewRun({yourTeam, rivalTeam, previousBest: 10})
+    assert.equal(internal.bursts.length, 0)
+    const openAfterMiss = predictKeeperXAtCross(0.72) >= 0 ? -0.82 : 0.82
+    internal.launchShot(openAfterMiss, 0.72, 0)
+    stepUntil(() => internal.streak === 1)
+    assert.equal(internal.netDots.length, 1)
+    assert.equal(internal.netDots[0]?.crestDelay, undefined)
+  } finally {
+    ;(globalThis as {window?: unknown}).window = prevWindow
+    ;(globalThis as {requestAnimationFrame?: unknown}).requestAnimationFrame =
+      prevRaf
+    ;(globalThis as {cancelAnimationFrame?: unknown}).cancelAnimationFrame =
+      prevCancelRaf
+  }
 })
