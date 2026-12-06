@@ -60,6 +60,36 @@ export type CameraView = {
   keeperScale: number
 }
 
+const TILE_SHIFTS_WIDE = [-1.55, 0, 1.55] as const
+const TILE_SHIFTS_SINGLE = [0] as const
+
+const KEEPER_HIT_PARTS = [
+  // Head + ears/cap.
+  {cx: 0, cy: -75, rx: 22, rz: 26},
+  // Torso & shoulders.
+  {cx: 0, cy: -38, rx: 19, rz: 16},
+  // Legs, shorts & boots.
+  {cx: 0, cy: -14, rx: 21, rz: 15},
+  // Left & right outstretched catch gloves.
+  {cx: -38, cy: -42, rx: 10, rz: 10},
+  {cx: 38, cy: -42, rx: 10, rz: 10},
+] as const
+
+type ProjectedPoint = {x: number; y: number; scale: number}
+
+const SCRATCH_PT_A: ProjectedPoint = {x: 0, y: 0, scale: 0}
+const SCRATCH_PT_B: ProjectedPoint = {x: 0, y: 0, scale: 0}
+const SCRATCH_PT_C: ProjectedPoint = {x: 0, y: 0, scale: 0}
+const SCRATCH_PT_D: ProjectedPoint = {x: 0, y: 0, scale: 0}
+const SCRATCH_GOAL_FBL: ProjectedPoint = {x: 0, y: 0, scale: 0}
+const SCRATCH_GOAL_FTL: ProjectedPoint = {x: 0, y: 0, scale: 0}
+const SCRATCH_GOAL_FBR: ProjectedPoint = {x: 0, y: 0, scale: 0}
+const SCRATCH_GOAL_FTR: ProjectedPoint = {x: 0, y: 0, scale: 0}
+const SCRATCH_GOAL_BBL: ProjectedPoint = {x: 0, y: 0, scale: 0}
+const SCRATCH_GOAL_BTL: ProjectedPoint = {x: 0, y: 0, scale: 0}
+const SCRATCH_GOAL_BBR: ProjectedPoint = {x: 0, y: 0, scale: 0}
+const SCRATCH_GOAL_BTR: ProjectedPoint = {x: 0, y: 0, scale: 0}
+
 const DEFAULT_CAMERA_VIEW = getCameraView(STAGE_H)
 
 type GamePhase = 'ready' | 'flight' | 'post_shot' | 'game_over'
@@ -244,6 +274,17 @@ export class PenaltyGameEngine {
   private netRows = 22
   private readonly netDepthCols = 5
   private netNodes: NetNode[]
+  private netBaseX = new Float64Array(0)
+  private netBaseY = new Float64Array(0)
+  private netBaseStageH = -1
+  private cachedCrowdGrad: CanvasGradient | null = null
+  private cachedCrowdTopBleed = Number.NaN
+  private cachedCrowdHoardingTopY = Number.NaN
+  private cachedHazeGrad: CanvasGradient | null = null
+  private cachedHazeTop = Number.NaN
+  private cachedHazeHoardingTopY = Number.NaN
+  private cachedFarTurfGrad: CanvasGradient | null = null
+  private cachedFarTurfPitchTopY = Number.NaN
   private readonly netDots: NetBallDot[] = []
   private readonly bursts: BurstItem[] = []
   private readonly milestoneParades: MilestoneParade[] = []
@@ -335,14 +376,37 @@ export class PenaltyGameEngine {
         1 + (this.netCols - 1) * (view.goalHeightPx / (GOAL_HALF_WIDTH_PX * 2)),
       ),
     )
-    if (desiredRows === this.netRows) return
-    this.netRows = desiredRows
-    this.netNodes = Array.from({length: this.netCols * this.netRows}, () => ({
-      dx: 0,
-      dy: 0,
-      vx: 0,
-      vy: 0,
-    }))
+    if (desiredRows !== this.netRows) {
+      this.netRows = desiredRows
+      this.netNodes = Array.from({length: this.netCols * this.netRows}, () => ({
+        dx: 0,
+        dy: 0,
+        vx: 0,
+        vy: 0,
+      }))
+      this.netBaseStageH = -1
+    }
+    const neededLen = this.netCols * this.netRows
+    if (this.netBaseX.length !== neededLen) {
+      this.netBaseX = new Float64Array(neededLen)
+      this.netBaseY = new Float64Array(neededLen)
+      this.netBaseStageH = -1
+    }
+    if (this.netBaseStageH !== view.stageH) {
+      this.netBaseStageH = view.stageH
+      for (let r = 0; r < this.netRows; r++) {
+        const v = r / (this.netRows - 1)
+        const wz = (1 - v) * CROSSBAR_Z
+        for (let c = 0; c < this.netCols; c++) {
+          const u = c / (this.netCols - 1)
+          const wx = -GOAL_HALF_WIDTH + u * 2 * GOAL_HALF_WIDTH
+          projectInto(wx, view.backNetWy, wz, view, SCRATCH_PT_A)
+          const idx = r * this.netCols + c
+          this.netBaseX[idx] = SCRATCH_PT_A.x
+          this.netBaseY[idx] = SCRATCH_PT_A.y
+        }
+      }
+    }
   }
 
   stop(): void {
@@ -400,6 +464,10 @@ export class PenaltyGameEngine {
       this.canvas.height,
     )
     this.cachedCameraView = getCameraView(this.cachedCanvasLayout.stageH)
+    this.cachedCrowdGrad = null
+    this.cachedHazeGrad = null
+    this.cachedFarTurfGrad = null
+    this.netBaseStageH = -1
     this.hasLayoutCache = true
   }
 
@@ -1411,10 +1479,11 @@ export class PenaltyGameEngine {
     ctx: CanvasRenderingContext2D = this.ctx,
     bleedX = 360,
   ): void {
-    const pitchTopY = project(0, view.pitchEndWy, 0, view).y
+    projectInto(0, view.pitchEndWy, 0, view, SCRATCH_PT_A)
+    const pitchTopY = SCRATCH_PT_A.y
     const hoardingTopY = pitchTopY - view.hoardingHeightPx
     const cheer = clamp(this.crowdCheerTimer / 1.15, 0, 1)
-    const tileShifts = bleedX > 420 ? [-1.55, 0, 1.55] : [0]
+    const tileShifts = bleedX > 420 ? TILE_SHIFTS_WIDE : TILE_SHIFTS_SINGLE
     ctx.save()
     ctx.beginPath()
     ctx.rect(-bleedX, 0, STAGE_W + bleedX * 2, hoardingTopY)
@@ -1468,14 +1537,30 @@ export class PenaltyGameEngine {
     ctx: CanvasRenderingContext2D = this.ctx,
     topBleed = 0,
   ): void {
-    const pitchTopY = project(0, view.pitchEndWy, 0, view).y
+    projectInto(0, view.pitchEndWy, 0, view, SCRATCH_PT_A)
+    const pitchTopY = SCRATCH_PT_A.y
     const hoardingTopY = pitchTopY - view.hoardingHeightPx
 
     // Distant warm golden bokeh stadium stands well behind the far goal apron.
-    const crowdGrad = ctx.createLinearGradient(0, -topBleed, 0, hoardingTopY)
-    crowdGrad.addColorStop(0, '#c8a876')
-    crowdGrad.addColorStop(0.55, '#b89764')
-    crowdGrad.addColorStop(1, '#ab8b5a')
+    let crowdGrad: CanvasGradient
+    if (
+      ctx === this.ctx &&
+      this.cachedCrowdGrad &&
+      this.cachedCrowdTopBleed === topBleed &&
+      this.cachedCrowdHoardingTopY === hoardingTopY
+    ) {
+      crowdGrad = this.cachedCrowdGrad
+    } else {
+      crowdGrad = ctx.createLinearGradient(0, -topBleed, 0, hoardingTopY)
+      crowdGrad.addColorStop(0, '#c8a876')
+      crowdGrad.addColorStop(0.55, '#b89764')
+      crowdGrad.addColorStop(1, '#ab8b5a')
+      if (ctx === this.ctx) {
+        this.cachedCrowdGrad = crowdGrad
+        this.cachedCrowdTopBleed = topBleed
+        this.cachedCrowdHoardingTopY = hoardingTopY
+      }
+    }
     ctx.fillStyle = crowdGrad
     ctx.fillRect(
       -bleedX,
@@ -1493,14 +1578,30 @@ export class PenaltyGameEngine {
     this.drawCrowdCirclesOnly(elapsedSec, view, ctx, Math.max(360, bleedX))
 
     // Warm atmospheric distance haze separating the far stadium stands from the field.
-    const hazeAlpha =
-      ctx === this.ctx && this.crowdCheerTimer > 0
-        ? 0.34 - 0.12 * clamp(this.crowdCheerTimer / 1.15, 0, 1)
-        : 0.34
+    const isDynamicCheer = ctx === this.ctx && this.crowdCheerTimer > 0
+    const hazeAlpha = isDynamicCheer
+      ? 0.34 - 0.12 * clamp(this.crowdCheerTimer / 1.15, 0, 1)
+      : 0.34
     const hazeTop = Math.max(0, hoardingTopY - 82)
-    const hazeGrad = ctx.createLinearGradient(0, hazeTop, 0, hoardingTopY)
-    hazeGrad.addColorStop(0, 'rgba(241, 224, 185, 0)')
-    hazeGrad.addColorStop(1, `rgba(241, 224, 185, ${hazeAlpha})`)
+    let hazeGrad: CanvasGradient
+    if (
+      ctx === this.ctx &&
+      !isDynamicCheer &&
+      this.cachedHazeGrad &&
+      this.cachedHazeTop === hazeTop &&
+      this.cachedHazeHoardingTopY === hoardingTopY
+    ) {
+      hazeGrad = this.cachedHazeGrad
+    } else {
+      hazeGrad = ctx.createLinearGradient(0, hazeTop, 0, hoardingTopY)
+      hazeGrad.addColorStop(0, 'rgba(241, 224, 185, 0)')
+      hazeGrad.addColorStop(1, `rgba(241, 224, 185, ${hazeAlpha})`)
+      if (ctx === this.ctx && !isDynamicCheer) {
+        this.cachedHazeGrad = hazeGrad
+        this.cachedHazeTop = hazeTop
+        this.cachedHazeHoardingTopY = hoardingTopY
+      }
+    }
     ctx.fillStyle = hazeGrad
     ctx.fillRect(-bleedX, hazeTop, STAGE_W + bleedX * 2, hoardingTopY - hazeTop)
 
@@ -1671,7 +1772,8 @@ export class PenaltyGameEngine {
     ctx: CanvasRenderingContext2D = this.ctx,
     bottomBleed = 0,
   ): void {
-    const pitchTopY = project(0, view.pitchEndWy, 0, view).y
+    projectInto(0, view.pitchEndWy, 0, view, SCRATCH_PT_A)
+    const pitchTopY = SCRATCH_PT_A.y
     const pitchBottomY = view.stageH + bottomBleed
 
     // Bright chartreuse-lime turf with perspective diagonal mowing stripes.
@@ -1702,10 +1804,22 @@ export class PenaltyGameEngine {
     const minWx = bleedX > 400 ? -18.7 : -11.5
     const maxWx = bleedX > 400 ? 18.7 : 11.5
     for (let wx = minWx; wx <= maxWx; wx += stripeStepW) {
-      const fL = project(wx, view.pitchEndWy, 0, view)
-      const fR = project(wx + stripeW, view.pitchEndWy, 0, view)
-      const baseNR = project(wx + stripeW + diagSkew, nearWy, 0, view)
-      const baseNL = project(wx + diagSkew, nearWy, 0, view)
+      const fL = projectInto(wx, view.pitchEndWy, 0, view, SCRATCH_PT_A)
+      const fR = projectInto(
+        wx + stripeW,
+        view.pitchEndWy,
+        0,
+        view,
+        SCRATCH_PT_B,
+      )
+      const baseNR = projectInto(
+        wx + stripeW + diagSkew,
+        nearWy,
+        0,
+        view,
+        SCRATCH_PT_C,
+      )
+      const baseNL = projectInto(wx + diagSkew, nearWy, 0, view, SCRATCH_PT_D)
       let nLx = baseNL.x
       let nLy = baseNL.y
       let nRx = baseNR.x
@@ -1728,23 +1842,43 @@ export class PenaltyGameEngine {
     }
 
     // Subtle sunlit distance haze across the far turf apron in front of the hoarding.
-    const farTurfHaze = ctx.createLinearGradient(
-      0,
-      pitchTopY,
-      0,
-      pitchTopY + 34,
-    )
-    farTurfHaze.addColorStop(0, 'rgba(232, 244, 188, 0.24)')
-    farTurfHaze.addColorStop(1, 'rgba(232, 244, 188, 0)')
+    let farTurfHaze: CanvasGradient
+    if (
+      ctx === this.ctx &&
+      this.cachedFarTurfGrad &&
+      this.cachedFarTurfPitchTopY === pitchTopY
+    ) {
+      farTurfHaze = this.cachedFarTurfGrad
+    } else {
+      farTurfHaze = ctx.createLinearGradient(0, pitchTopY, 0, pitchTopY + 34)
+      farTurfHaze.addColorStop(0, 'rgba(232, 244, 188, 0.24)')
+      farTurfHaze.addColorStop(1, 'rgba(232, 244, 188, 0)')
+      if (ctx === this.ctx) {
+        this.cachedFarTurfGrad = farTurfHaze
+        this.cachedFarTurfPitchTopY = pitchTopY
+      }
+    }
     ctx.fillStyle = farTurfHaze
     ctx.fillRect(-bleedX, pitchTopY, STAGE_W + bleedX * 2, 34)
     ctx.restore()
 
     // Bright sunlit grass inside the goal footprint + lighter goal-line band.
-    const fBL = project(-GOAL_HALF_WIDTH, 1.0, 0, view)
-    const fBR = project(GOAL_HALF_WIDTH, 1.0, 0, view)
-    const bBL = project(-GOAL_HALF_WIDTH, view.backNetWy, 0, view)
-    const bBR = project(GOAL_HALF_WIDTH, view.backNetWy, 0, view)
+    const fBL = projectInto(-GOAL_HALF_WIDTH, 1.0, 0, view, SCRATCH_PT_A)
+    const fBR = projectInto(GOAL_HALF_WIDTH, 1.0, 0, view, SCRATCH_PT_B)
+    const bBL = projectInto(
+      -GOAL_HALF_WIDTH,
+      view.backNetWy,
+      0,
+      view,
+      SCRATCH_PT_C,
+    )
+    const bBR = projectInto(
+      GOAL_HALF_WIDTH,
+      view.backNetWy,
+      0,
+      view,
+      SCRATCH_PT_D,
+    )
     ctx.fillStyle = '#9cd11b'
     ctx.beginPath()
     ctx.moveTo(fBL.x, fBL.y)
@@ -1754,7 +1888,7 @@ export class PenaltyGameEngine {
     ctx.closePath()
     ctx.fill()
 
-    const gl = project(0, 1.0, 0, view)
+    const gl = projectInto(0, 1.0, 0, view, SCRATCH_PT_A)
     ctx.fillStyle = '#8ac715'
     ctx.fillRect(-bleedX, gl.y - 3, STAGE_W + bleedX * 2, 8)
 
@@ -1765,7 +1899,7 @@ export class PenaltyGameEngine {
     ctx.lineTo(STAGE_W + bleedX, gl.y)
     ctx.stroke()
 
-    const spot = project(0, 0, 0, view)
+    const spot = projectInto(0, 0, 0, view, SCRATCH_PT_A)
     ctx.fillStyle = 'rgba(255, 255, 255, 0.72)'
     ctx.beginPath()
     ctx.ellipse(spot.x, spot.y + 5, 11, 4, 0, 0, Math.PI * 2)
@@ -1781,15 +1915,51 @@ export class PenaltyGameEngine {
         ? Math.sin(performance.now() * 0.08) * 3 * this.postVibration
         : 0
 
-    const fBL = project(-GOAL_HALF_WIDTH, 1.0, 0, view)
-    const fTL = project(-GOAL_HALF_WIDTH, 1.0, CROSSBAR_Z, view)
-    const fBR = project(GOAL_HALF_WIDTH, 1.0, 0, view)
-    const fTR = project(GOAL_HALF_WIDTH, 1.0, CROSSBAR_Z, view)
+    const fBL = projectInto(-GOAL_HALF_WIDTH, 1.0, 0, view, SCRATCH_GOAL_FBL)
+    const fTL = projectInto(
+      -GOAL_HALF_WIDTH,
+      1.0,
+      CROSSBAR_Z,
+      view,
+      SCRATCH_GOAL_FTL,
+    )
+    const fBR = projectInto(GOAL_HALF_WIDTH, 1.0, 0, view, SCRATCH_GOAL_FBR)
+    const fTR = projectInto(
+      GOAL_HALF_WIDTH,
+      1.0,
+      CROSSBAR_Z,
+      view,
+      SCRATCH_GOAL_FTR,
+    )
 
-    const bBL = project(-GOAL_HALF_WIDTH, view.backNetWy, 0, view)
-    const bTL = project(-GOAL_HALF_WIDTH, view.backNetWy, CROSSBAR_Z, view)
-    const bBR = project(GOAL_HALF_WIDTH, view.backNetWy, 0, view)
-    const bTR = project(GOAL_HALF_WIDTH, view.backNetWy, CROSSBAR_Z, view)
+    const bBL = projectInto(
+      -GOAL_HALF_WIDTH,
+      view.backNetWy,
+      0,
+      view,
+      SCRATCH_GOAL_BBL,
+    )
+    const bTL = projectInto(
+      -GOAL_HALF_WIDTH,
+      view.backNetWy,
+      CROSSBAR_Z,
+      view,
+      SCRATCH_GOAL_BTL,
+    )
+    const bBR = projectInto(
+      GOAL_HALF_WIDTH,
+      view.backNetWy,
+      0,
+      view,
+      SCRATCH_GOAL_BBR,
+    )
+    const bTR = projectInto(
+      GOAL_HALF_WIDTH,
+      view.backNetWy,
+      CROSSBAR_Z,
+      view,
+      SCRATCH_GOAL_BTR,
+    )
 
     // Subtle shadowed goal mouth & back-wall depth shading for crisp net contrast.
     ctx.fillStyle = 'rgba(26, 42, 107, 0.16)'
@@ -1813,11 +1983,12 @@ export class PenaltyGameEngine {
     // White net bulge highlight where the ball lands!
     if (this.netBulgeTimer > 0) {
       const alpha = (this.netBulgeTimer / 0.35) * 0.82
-      const bp = project(
+      const bp = projectInto(
         this.netBulgeCenter.wx,
         view.backNetWy - 0.01,
         this.netBulgeCenter.wz,
         view,
+        SCRATCH_PT_A,
       )
       ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`
       ctx.beginPath()
@@ -1826,16 +1997,6 @@ export class PenaltyGameEngine {
     }
 
     // Fine orthogonal square mesh across back net, side nets, and roof net.
-    const nodePt = (r: number, c: number) => {
-      const u = c / (this.netCols - 1)
-      const v = r / (this.netRows - 1)
-      const wx = -GOAL_HALF_WIDTH + u * 2 * GOAL_HALF_WIDTH
-      const wz = (1 - v) * CROSSBAR_Z
-      const base = project(wx, view.backNetWy, wz, view)
-      const node = this.netNodes[r * this.netCols + c]
-      return {x: base.x + (node?.dx ?? 0), y: base.y + (node?.dy ?? 0)}
-    }
-
     ctx.strokeStyle = 'rgba(255, 252, 224, 0.62)'
     ctx.lineWidth = 0.9
     ctx.beginPath()
@@ -1843,22 +2004,40 @@ export class PenaltyGameEngine {
     // Side-net horizontal cords connecting front posts to back-net corners.
     for (let r = 0; r < this.netRows; r++) {
       const t = r / (this.netRows - 1)
-      const leftBack = nodePt(r, 0)
+      const leftIdx = r * this.netCols
+      const leftNode = this.netNodes[leftIdx]
+      const leftBackX = (this.netBaseX[leftIdx] ?? 0) + (leftNode?.dx ?? 0)
+      const leftBackY = (this.netBaseY[leftIdx] ?? 0) + (leftNode?.dy ?? 0)
       ctx.moveTo(lerp(fTL.x, fBL.x, t), lerp(fTL.y, fBL.y, t))
-      ctx.lineTo(leftBack.x, leftBack.y)
+      ctx.lineTo(leftBackX, leftBackY)
 
-      const rightBack = nodePt(r, this.netCols - 1)
+      const rightIdx = leftIdx + this.netCols - 1
+      const rightNode = this.netNodes[rightIdx]
+      const rightBackX = (this.netBaseX[rightIdx] ?? 0) + (rightNode?.dx ?? 0)
+      const rightBackY = (this.netBaseY[rightIdx] ?? 0) + (rightNode?.dy ?? 0)
       ctx.moveTo(lerp(fTR.x, fBR.x, t), lerp(fTR.y, fBR.y, t))
-      ctx.lineTo(rightBack.x, rightBack.y)
+      ctx.lineTo(rightBackX, rightBackY)
     }
 
     // Side-net vertical depth lines & matching roof cross-lines in true 3D depth.
     for (let j = 1; j < this.netDepthCols; j++) {
       const wy = lerp(1.0, view.backNetWy, j / this.netDepthCols)
-      const lTop = project(-GOAL_HALF_WIDTH, wy, CROSSBAR_Z, view)
-      const lBot = project(-GOAL_HALF_WIDTH, wy, 0, view)
-      const rTop = project(GOAL_HALF_WIDTH, wy, CROSSBAR_Z, view)
-      const rBot = project(GOAL_HALF_WIDTH, wy, 0, view)
+      const lTop = projectInto(
+        -GOAL_HALF_WIDTH,
+        wy,
+        CROSSBAR_Z,
+        view,
+        SCRATCH_PT_A,
+      )
+      const lBot = projectInto(-GOAL_HALF_WIDTH, wy, 0, view, SCRATCH_PT_B)
+      const rTop = projectInto(
+        GOAL_HALF_WIDTH,
+        wy,
+        CROSSBAR_Z,
+        view,
+        SCRATCH_PT_C,
+      )
+      const rBot = projectInto(GOAL_HALF_WIDTH, wy, 0, view, SCRATCH_PT_D)
 
       ctx.moveTo(lTop.x, lTop.y)
       ctx.lineTo(lBot.x, lBot.y)
@@ -1870,17 +2049,29 @@ export class PenaltyGameEngine {
 
     // Back-net orthogonal square grid.
     for (let r = 0; r < this.netRows; r++) {
+      const rowOffset = r * this.netCols
       for (let c = 0; c < this.netCols; c++) {
-        const p = nodePt(r, c)
+        const idx = rowOffset + c
+        const node = this.netNodes[idx]
+        const px = (this.netBaseX[idx] ?? 0) + (node?.dx ?? 0)
+        const py = (this.netBaseY[idx] ?? 0) + (node?.dy ?? 0)
         if (c < this.netCols - 1) {
-          const right = nodePt(r, c + 1)
-          ctx.moveTo(p.x, p.y)
-          ctx.lineTo(right.x, right.y)
+          const rightIdx = idx + 1
+          const rightNode = this.netNodes[rightIdx]
+          ctx.moveTo(px, py)
+          ctx.lineTo(
+            (this.netBaseX[rightIdx] ?? 0) + (rightNode?.dx ?? 0),
+            (this.netBaseY[rightIdx] ?? 0) + (rightNode?.dy ?? 0),
+          )
         }
         if (r < this.netRows - 1) {
-          const down = nodePt(r + 1, c)
-          ctx.moveTo(p.x, p.y)
-          ctx.lineTo(down.x, down.y)
+          const downIdx = idx + this.netCols
+          const downNode = this.netNodes[downIdx]
+          ctx.moveTo(px, py)
+          ctx.lineTo(
+            (this.netBaseX[downIdx] ?? 0) + (downNode?.dx ?? 0),
+            (this.netBaseY[downIdx] ?? 0) + (downNode?.dy ?? 0),
+          )
         }
       }
     }
@@ -1888,15 +2079,18 @@ export class PenaltyGameEngine {
     // Roof mesh lines from crossbar to top edge of back net.
     for (let c = 0; c < this.netCols; c++) {
       const u = c / (this.netCols - 1)
-      const front = project(
+      const front = projectInto(
         -GOAL_HALF_WIDTH + u * 2 * GOAL_HALF_WIDTH,
         1.0,
         CROSSBAR_Z,
         view,
+        SCRATCH_PT_A,
       )
-      const back = nodePt(0, c)
+      const backNode = this.netNodes[c]
+      const backX = (this.netBaseX[c] ?? 0) + (backNode?.dx ?? 0)
+      const backY = (this.netBaseY[c] ?? 0) + (backNode?.dy ?? 0)
       ctx.moveTo(front.x, front.y)
-      ctx.lineTo(back.x, back.y)
+      ctx.lineTo(backX, backY)
     }
     ctx.stroke()
 
@@ -2512,27 +2706,36 @@ export function isShotCaughtByKeeper(
   const pxPerUnitZ = view.goalHeightPx * relScale
   const ballR = BALL_RADIUS_W * 0.85
 
-  const hitParts = [
-    // Head + ears/cap.
-    {cx: 0, cy: -75, rx: 22, rz: 26},
-    // Torso & shoulders.
-    {cx: 0, cy: -38, rx: 19, rz: 16},
-    // Legs, shorts & boots.
-    {cx: 0, cy: -14, rx: 21, rz: 15},
-    // Left & right outstretched catch gloves.
-    {cx: -38, cy: -42, rx: 10, rz: 10},
-    {cx: 38, cy: -42, rx: 10, rz: 10},
-  ]
-
-  return hitParts.some(part => {
+  for (let i = 0; i < KEEPER_HIT_PARTS.length; i++) {
+    const part = KEEPER_HIT_PARTS[i]
+    if (!part) continue
     const partWx = keeperWx + (part.cx * view.keeperScale) / pxPerUnitX
     const partWz = (-part.cy * view.keeperScale) / pxPerUnitZ
     const rx = (part.rx * view.keeperScale) / pxPerUnitX + ballR
     const rz = (part.rz * view.keeperScale) / pxPerUnitZ + ballR
     const nx = (ballX - partWx) / rx
     const nz = (ballZ - partWz) / rz
-    return nx * nx + nz * nz <= 1
-  })
+    if (nx * nx + nz * nz <= 1) return true
+  }
+  return false
+}
+
+function projectInto(
+  wx: number,
+  wy: number,
+  wz: number,
+  view: CameraView,
+  out: ProjectedPoint,
+): ProjectedPoint {
+  const safeWy = Math.max(-0.42, wy)
+  const relScale = (1 + view.depthScale) / (1 + view.depthScale * safeWy)
+
+  // Straight-on level camera framed tightly on the goal at CAMERA_HEIGHT_Z:
+  // goal spans x = 7..383 horizontally with edge-to-edge posts.
+  out.x = STAGE_W / 2 + wx * GOAL_HALF_WIDTH_PX * relScale
+  out.y = view.horizonY - (wz - CAMERA_HEIGHT_Z) * view.goalHeightPx * relScale
+  out.scale = relScale / (1 + view.depthScale)
+  return out
 }
 
 /** Projects 3D pitch coordinates `(wx, wy, wz)` onto the stage from a straight front camera. */
@@ -2542,15 +2745,8 @@ export function project(
   wz: number,
   view: CameraView = DEFAULT_CAMERA_VIEW,
 ): {x: number; y: number; scale: number} {
-  const safeWy = Math.max(-0.42, wy)
-  const relScale = (1 + view.depthScale) / (1 + view.depthScale * safeWy)
-
-  // Straight-on level camera framed tightly on the goal at CAMERA_HEIGHT_Z:
-  // goal spans x = 7..383 horizontally with edge-to-edge posts.
-  const x = STAGE_W / 2 + wx * GOAL_HALF_WIDTH_PX * relScale
-  const y =
-    view.horizonY - (wz - CAMERA_HEIGHT_Z) * view.goalHeightPx * relScale
-  return {x, y, scale: relScale / (1 + view.depthScale)}
+  const out = {x: 0, y: 0, scale: 0}
+  return projectInto(wx, wy, wz, view, out)
 }
 
 function getBallStagePos(

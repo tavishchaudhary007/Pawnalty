@@ -1223,6 +1223,18 @@ async function handleShareClick(ev: MouseEvent): Promise<void> {
 // ---------------------------------------------------------------------------
 // Game Menu Header Canvas (Crowd + Net + Tilted Cropped Ball + Peeking Keeper)
 // ---------------------------------------------------------------------------
+let menuHeaderCacheCanvas: HTMLCanvasElement | null = null
+let menuHeaderCacheKey = ''
+let fontsReadyListenerAttached = false
+
+const MENU_HEADER_CROWD_DOTS = [
+  {x: 0.1, y: 0.25, r: 24, c: '#fef3c7'},
+  {x: 0.28, y: 0.22, r: 28, c: '#f59e0b'},
+  {x: 0.48, y: 0.3, r: 26, c: '#fde68a'},
+  {x: 0.68, y: 0.22, r: 28, c: '#fb923c'},
+  {x: 0.88, y: 0.3, r: 24, c: '#fef3c7'},
+] as const
+
 function resizeMenuHeaderCanvas(): void {
   const rect = menuHeaderCanvas.getBoundingClientRect()
   if (rect.width <= 0 || rect.height <= 0) return
@@ -1236,6 +1248,89 @@ function resizeMenuHeaderCanvas(): void {
     menuHeaderCanvas.width = targetW
     menuHeaderCanvas.height = targetH
   }
+  menuHeaderCacheKey = ''
+}
+
+function getMenuHeaderStaticCache(
+  w: number,
+  h: number,
+  dpr: number,
+  titleText: string,
+): HTMLCanvasElement | null {
+  if (!fontsReadyListenerAttached && 'fonts' in document) {
+    fontsReadyListenerAttached = true
+    void document.fonts.ready.then(() => {
+      menuHeaderCacheKey = ''
+    })
+  }
+
+  const key = `${menuHeaderCanvas.width}x${menuHeaderCanvas.height}@${dpr}|${titleText}`
+  if (menuHeaderCacheCanvas && menuHeaderCacheKey === key) {
+    return menuHeaderCacheCanvas
+  }
+
+  if (!menuHeaderCacheCanvas) {
+    menuHeaderCacheCanvas = document.createElement('canvas')
+  }
+  menuHeaderCacheCanvas.width = menuHeaderCanvas.width
+  menuHeaderCacheCanvas.height = menuHeaderCanvas.height
+  const c = menuHeaderCacheCanvas.getContext('2d')
+  if (!c) return null
+
+  c.setTransform(dpr, 0, 0, dpr, 0, 0)
+
+  c.fillStyle = '#c89b3c'
+  c.fillRect(0, 0, w, h)
+
+  c.save()
+  c.filter = 'blur(7px)'
+  for (const d of MENU_HEADER_CROWD_DOTS) {
+    c.fillStyle = d.c
+    c.globalAlpha = 0.65
+    c.beginPath()
+    c.arc(d.x * w, d.y * h, d.r, 0, Math.PI * 2)
+    c.fill()
+  }
+  c.restore()
+
+  c.fillStyle = '#5ca915'
+  c.fillRect(0, h * 0.68, w, h * 0.32)
+
+  c.strokeStyle = 'rgba(255, 255, 255, 0.28)'
+  c.lineWidth = 1.1
+  c.beginPath()
+  for (let x = w * 0.12; x <= w * 0.88; x += 14) {
+    c.moveTo(x, h * 0.38)
+    c.lineTo(x, h * 0.88)
+  }
+  for (let y = h * 0.42; y <= h * 0.84; y += 12) {
+    c.moveTo(w * 0.12, y)
+    c.lineTo(w * 0.88, y)
+  }
+  c.stroke()
+
+  c.strokeStyle = 'rgba(255, 255, 255, 0.55)'
+  c.lineWidth = 4.5
+  c.beginPath()
+  c.moveTo(w * 0.12, h * 0.88)
+  c.lineTo(w * 0.12, h * 0.38)
+  c.lineTo(w * 0.88, h * 0.38)
+  c.lineTo(w * 0.88, h * 0.88)
+  c.stroke()
+
+  drawFlatSoccerBall(c, 74, 8, 48, -0.35)
+
+  const titleSize = titleText.length > 12 ? 25 : 30
+  c.font = `700 ${titleSize}px "Fredoka", "Nunito", ui-rounded, sans-serif`
+  c.textAlign = 'center'
+  c.textBaseline = 'middle'
+  c.fillStyle = 'rgba(26, 42, 107, 0.22)'
+  c.fillText(titleText, w * 0.5, h * 0.36 + 2)
+  c.fillStyle = '#ffffff'
+  c.fillText(titleText, w * 0.5, h * 0.36)
+
+  menuHeaderCacheKey = key
+  return menuHeaderCacheCanvas
 }
 
 function startMenuHeaderLoop(): void {
@@ -1263,66 +1358,17 @@ function drawMenuHeader(timeSec: number): void {
   const h = menuHeaderCanvas.height / dpr
   if (w <= 0 || h <= 0) return
 
-  ctx.save()
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-
-  ctx.fillStyle = '#c89b3c'
-  ctx.fillRect(0, 0, w, h)
-
-  ctx.save()
-  ctx.filter = 'blur(7px)'
-  const crowdDots = [
-    {x: 0.1, y: 0.25, r: 24, c: '#fef3c7'},
-    {x: 0.28, y: 0.22, r: 28, c: '#f59e0b'},
-    {x: 0.48, y: 0.3, r: 26, c: '#fde68a'},
-    {x: 0.68, y: 0.22, r: 28, c: '#fb923c'},
-    {x: 0.88, y: 0.3, r: 24, c: '#fef3c7'},
-  ]
-  for (const d of crowdDots) {
-    ctx.fillStyle = d.c
-    ctx.globalAlpha = 0.65
-    ctx.beginPath()
-    ctx.arc(d.x * w, d.y * h, d.r, 0, Math.PI * 2)
-    ctx.fill()
-  }
-  ctx.restore()
-
-  ctx.fillStyle = '#5ca915'
-  ctx.fillRect(0, h * 0.68, w, h * 0.32)
-
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)'
-  ctx.lineWidth = 1.1
-  ctx.beginPath()
-  for (let x = w * 0.12; x <= w * 0.88; x += 14) {
-    ctx.moveTo(x, h * 0.38)
-    ctx.lineTo(x, h * 0.88)
-  }
-  for (let y = h * 0.42; y <= h * 0.84; y += 12) {
-    ctx.moveTo(w * 0.12, y)
-    ctx.lineTo(w * 0.88, y)
-  }
-  ctx.stroke()
-
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)'
-  ctx.lineWidth = 4.5
-  ctx.beginPath()
-  ctx.moveTo(w * 0.12, h * 0.88)
-  ctx.lineTo(w * 0.12, h * 0.38)
-  ctx.lineTo(w * 0.88, h * 0.38)
-  ctx.lineTo(w * 0.88, h * 0.88)
-  ctx.stroke()
-
-  drawFlatSoccerBall(ctx, 74, 8, 48, -0.35)
-
   const titleText = postTitle.length > 18 ? 'Pawnalty' : postTitle
-  const titleSize = titleText.length > 12 ? 25 : 30
-  ctx.font = `700 ${titleSize}px "Fredoka", "Nunito", ui-rounded, sans-serif`
-  ctx.textAlign = 'center'
-  ctx.textBaseline = 'middle'
-  ctx.fillStyle = 'rgba(26, 42, 107, 0.22)'
-  ctx.fillText(titleText, w * 0.5, h * 0.36 + 2)
-  ctx.fillStyle = '#ffffff'
-  ctx.fillText(titleText, w * 0.5, h * 0.36)
+  const cachedStatic = getMenuHeaderStaticCache(w, h, dpr, titleText)
+
+  ctx.save()
+  if (cachedStatic) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.drawImage(cachedStatic, 0, 0)
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  } else {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  }
 
   const featuredKeeper = activeMatchPair.teamB
   drawKeeperHeadPeek(
