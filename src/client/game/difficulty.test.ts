@@ -3,8 +3,13 @@ import {test} from 'node:test'
 import {formatFullGoals, formatShortGoals} from '../../shared/api.ts'
 import {
   analyzeSwipe,
+  computeKeeperPatrolX,
   getKeeperDifficulty,
   getKeeperPatrolSpeed,
+  getKeeperSweepFrequency,
+  KEEPER_AMPLITUDE_RATIO,
+  KEEPER_INCREASE_PER_GOAL,
+  KEEPER_INITIAL_FREQUENCY,
   OVER_BAR_POWER,
 } from './difficulty.ts'
 import {BREED_TRAITS, getMoodForGoals} from './dogs.ts'
@@ -161,18 +166,94 @@ test('desktop inline stage layout keeps goalposts edge-to-edge without side marg
   assert.ok(getCameraView().hoardingHeightPx >= 20)
 })
 
-test('keeper patrol speed increases slightly after each goal', () => {
-  const s0 = getKeeperPatrolSpeed(0)
-  const s1 = getKeeperPatrolSpeed(1)
-  const s2 = getKeeperPatrolSpeed(2)
-  const s10 = getKeeperPatrolSpeed(10)
+test('keeper sweep speed scales linearly per goal (~23.93% of base) without cap', () => {
+  const f0 = getKeeperSweepFrequency(0)
+  const f1 = getKeeperSweepFrequency(1)
+  const f10 = getKeeperSweepFrequency(10)
+  const f58 = getKeeperSweepFrequency(58)
 
-  assert.ok(s1 > s0)
-  assert.ok(s2 > s1)
-  assert.ok(s10 > s2)
-  // Noticeable yet gradual step per goal (~11% of base speed).
-  assert.ok((s1 - s0) / s0 >= 0.08)
-  assert.ok((s1 - s0) / s0 <= 0.15)
+  assert.equal(f0, KEEPER_INITIAL_FREQUENCY)
+  assert.ok(Math.abs((f1 - f0) / f0 - 0.239318) < 0.001)
+  assert.ok(Math.abs(f10 - (f0 + 10 * KEEPER_INCREASE_PER_GOAL)) < 1e-12)
+  assert.ok(Math.abs(f58 - (f0 + 58 * KEEPER_INCREASE_PER_GOAL)) < 1e-12)
+  assert.ok(getKeeperPatrolSpeed(58) > getKeeperPatrolSpeed(50))
+  assert.ok(getKeeperPatrolSpeed(50) > getKeeperPatrolSpeed(25))
+})
+
+test('keeper sinusoidal one-way sweep times and symmetric ±0.56 travel match reference table across FPS', () => {
+  const referenceCases: Array<[number, number, number]> = [
+    [0, 2273, 1.0],
+    [1, 1834, 1.24],
+    [5, 1035, 2.2],
+    [10, 670, 3.39],
+    [15, 495, 4.59],
+    [20, 393, 5.79],
+    [25, 325, 6.98],
+    [30, 278, 8.18],
+    [35, 242, 9.38],
+    [40, 215, 10.57],
+    [45, 193, 11.77],
+    [50, 175, 12.97],
+    [55, 160, 14.16],
+    [58, 153, 14.88],
+  ]
+
+  const goalLeft = -1.0
+  const goalWidth = 2.0
+  const measureOneWaySweepMs = (goals: number, dtMs: number): number => {
+    let phase = 0
+    let elapsedMs = 0
+    let prevX = computeKeeperPatrolX(phase, goalLeft, goalWidth)
+    assert.ok(Math.abs(prevX - -0.56) < 1e-9)
+
+    // Integrate until the keeper crosses from -0.56 to its +0.56 peak reversal.
+    for (let step = 0; step < 50000; step++) {
+      const prevPhase = phase
+      const freq = getKeeperSweepFrequency(goals)
+      phase += Math.PI * freq * (dtMs / 1000)
+      const nextX = computeKeeperPatrolX(phase, goalLeft, goalWidth)
+      if (phase >= Math.PI) {
+        const frac = (Math.PI - prevPhase) / (phase - prevPhase)
+        return elapsedMs + dtMs * frac
+      }
+      elapsedMs += dtMs
+      prevX = nextX
+    }
+    throw new Error(`Sweep did not complete for ${goals} goals`)
+  }
+
+  for (const [goals, expectedMs, expectedMult] of referenceCases) {
+    const f = getKeeperSweepFrequency(goals)
+    assert.equal(
+      Math.round((f / KEEPER_INITIAL_FREQUENCY) * 100) / 100,
+      expectedMult,
+    )
+
+    const sweep60fps = measureOneWaySweepMs(goals, 1000 / 60)
+    const sweep120fps = measureOneWaySweepMs(goals, 1000 / 120)
+    const sweep30fps = measureOneWaySweepMs(goals, 1000 / 30)
+
+    assert.ok(Math.abs(Math.round(sweep60fps) - expectedMs) <= 1)
+    assert.ok(Math.abs(sweep60fps - sweep120fps) < 0.01)
+    assert.ok(Math.abs(sweep60fps - sweep30fps) < 0.01)
+  }
+
+  // Verify sinusoidal speed profile: slow near edges, max near center, symmetric ±0.56 bounds.
+  const samples = Array.from({length: 100}, (_, i) =>
+    computeKeeperPatrolX((i / 99) * Math.PI, goalLeft, goalWidth),
+  )
+  const edgeStep = Math.abs((samples[1] ?? 0) - (samples[0] ?? 0))
+  const midStep = Math.abs((samples[50] ?? 0) - (samples[49] ?? 0))
+  assert.ok(midStep > edgeStep * 10)
+  assert.ok(Math.abs((samples[0] ?? 0) + 0.56) < 1e-9)
+  assert.ok(Math.abs((samples[99] ?? 0) - 0.56) < 1e-9)
+  assert.ok(
+    Math.abs(
+      (samples[99] ?? 0) -
+        (samples[0] ?? 0) -
+        goalWidth * 2 * KEEPER_AMPLITUDE_RATIO,
+    ) < 1e-9,
+  )
 })
 
 test('shots directly at standing keeper are caught while open corners score', () => {

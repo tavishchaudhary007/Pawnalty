@@ -8,12 +8,12 @@ import {
 import {
   analyzeSwipe,
   clamp,
-  getKeeperPatrolSpeed,
+  computeKeeperPatrolX,
+  getKeeperSweepFrequency,
   OVER_BAR_POWER,
   type SwipePoint,
 } from './difficulty.ts'
 import {
-  BREED_TRAITS,
   drawDogKeeper,
   drawFlatSoccerBall,
   getMoodForGoals,
@@ -33,6 +33,8 @@ const MIN_STAGE_H = 420
 const DESKTOP_REF_H = 450
 
 const GOAL_HALF_WIDTH = 1.0
+const GOAL_LEFT = -GOAL_HALF_WIDTH
+const GOAL_WIDTH = GOAL_HALF_WIDTH * 2
 const CROSSBAR_Z = 1.0
 const BALL_RADIUS_W = 0.084
 const POST_THICKNESS_W = 0.055
@@ -42,7 +44,7 @@ const FOREGROUND_BALL_R = 46
 const CAMERA_HEIGHT_Z = 0.52
 const GOAL_HALF_WIDTH_PX = 188
 const KEEPER_HEIGHT_SCALE = 1.85
-const KEEPER_PATROL_MAX_WX = 0.56
+const MAX_FLIGHT_SUBSTEP_SEC = 1 / 240
 
 export type CameraView = {
   stageH: number
@@ -475,7 +477,7 @@ export class PenaltyGameEngine {
     if (this.rafId !== null || this.loopPaused) return
     this.lastTs = performance.now()
     const tick = (now: number) => {
-      const dt = Math.min((now - this.lastTs) / 1000, 0.05)
+      const dt = Math.min((now - this.lastTs) / 1000, 0.1)
       this.lastTs = now
       this.update(dt)
       this.render((now - this.totalPausedMs) / 1000)
@@ -733,8 +735,14 @@ export class PenaltyGameEngine {
     }
 
     if (this.phase === 'flight') {
-      this.updateKeeperPatrol(dt)
-      this.updateBallInFlight(dt)
+      let remaining = dt
+      while (remaining > 1e-7 && this.phase === 'flight') {
+        const subDt = Math.min(remaining, MAX_FLIGHT_SUBSTEP_SEC)
+        remaining -= subDt
+        const prevPhase = this.keeperPatrolPhase
+        this.updateKeeperPatrol(subDt)
+        this.updateBallInFlight(subDt, prevPhase)
+      }
       return
     }
 
@@ -749,22 +757,25 @@ export class PenaltyGameEngine {
   }
 
   private updateKeeperPatrol(dt: number): void {
-    const breedTraits = BREED_TRAITS[this.rivalTeam?.breed ?? 'hound']
-    const patrolSpeed =
-      getKeeperPatrolSpeed(this.streak) * breedTraits.swaySpeed
-    this.keeperPatrolPhase += dt * patrolSpeed
-    this.keeper.wx = Math.sin(this.keeperPatrolPhase) * KEEPER_PATROL_MAX_WX
+    const frequency = getKeeperSweepFrequency(this.streak)
+    this.keeperPatrolPhase += Math.PI * frequency * dt
+    this.keeper.wx = computeKeeperPatrolX(
+      this.keeperPatrolPhase,
+      GOAL_LEFT,
+      GOAL_WIDTH,
+    )
     const hopPhase = Math.abs(Math.sin(this.keeperPatrolPhase * 3))
     this.keeper.hopOffset = hopPhase * 0.032
     this.keeper.wz = this.keeper.hopOffset
-    this.keeper.lean = Math.cos(this.keeperPatrolPhase) * 0.065
+    this.keeper.lean = Math.sin(this.keeperPatrolPhase) * 0.065
     this.keeper.squashX = 1 + (1 - hopPhase) * 0.065
     this.keeper.squashY = 1 - (1 - hopPhase) * 0.065
   }
 
-  private updateBallInFlight(dt: number): void {
+  private updateBallInFlight(dt: number, prevKeeperPhase: number): void {
     const b = this.ball
     const prevWy = b.wy
+    const prevFlightTime = b.flightTime
     b.flightTime += dt
     const t = b.flightTime
     const T = b.flightDuration
@@ -775,9 +786,25 @@ export class PenaltyGameEngine {
     b.rotAngle += b.spinRate * dt
 
     if (prevWy < 0.95 && b.wy >= 0.95 && b.resolvedOutcome === 'pending') {
-      if (
-        isShotCaughtByKeeper(b.wx, b.wz, this.keeper.wx, this.getCameraView())
-      ) {
+      const denom = Math.max(1e-9, b.wy - prevWy)
+      const u = clamp((0.95 - prevWy) / denom, 0, 1)
+      const tCross = prevFlightTime + dt * u
+      const crossWx = b.vx0 * tCross + 0.5 * b.bendAccel * tCross * tCross
+      const crossWz = Math.max(
+        0,
+        b.vz0 * tCross - 0.5 * b.gravity * tCross * tCross,
+      )
+      const crossPhase =
+        prevKeeperPhase + (this.keeperPatrolPhase - prevKeeperPhase) * u
+      const crossKeeperWx = computeKeeperPatrolX(
+        crossPhase,
+        GOAL_LEFT,
+        GOAL_WIDTH,
+      )
+      const view = this.getCameraView()
+      if (isShotCaughtByKeeper(crossWx, crossWz, crossKeeperWx, view)) {
+        this.keeperPatrolPhase = crossPhase
+        this.keeper.wx = crossKeeperWx
         this.handleSave()
         return
       }

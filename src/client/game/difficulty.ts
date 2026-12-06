@@ -58,15 +58,41 @@ export function getKeeperDifficulty(goalsScored: number): KeeperDifficulty {
   }
 }
 
+export const KEEPER_INITIAL_FREQUENCY = 0.44
+export const KEEPER_INCREASE_PER_GOAL = 0.1053
+// Keep original ±0.56 patrol extremes inside [-1, +1] (0.56 / 2.0) so outstretched gloves stay in frame.
+export const KEEPER_AMPLITUDE_RATIO = 0.28
+
+/**
+ * Returns the goalkeeper's horizontal sweep frequency (one-way crossings per second).
+ * Scales linearly with confirmed goals scored without caps or compounding.
+ */
+export function getKeeperSweepFrequency(goalsScored: number): number {
+  const safeGoals = Math.max(0, goalsScored)
+  return KEEPER_INITIAL_FREQUENCY + KEEPER_INCREASE_PER_GOAL * safeGoals
+}
+
 /**
  * Returns the goalkeeper's horizontal patrol speed (radians/sec) before the shot.
- * Increases noticeably after each goal scored.
+ * Phase advances by `Math.PI * frequency * dt` so each pi radians is one sweep.
  */
 export function getKeeperPatrolSpeed(goalsScored: number): number {
-  const safeGoals = Math.max(0, goalsScored)
-  const baseSpeed = 1.65
-  const perGoalIncrement = 0.18
-  return Math.min(5.5, baseSpeed + safeGoals * perGoalIncrement)
+  return Math.PI * getKeeperSweepFrequency(goalsScored)
+}
+
+/**
+ * Computes horizontal goalkeeper position using continuous sinusoidal patrol across
+ * the symmetric patrol bounds (`center - amplitude * Math.cos(phase)`, default ±0.56).
+ */
+export function computeKeeperPatrolX(
+  phase: number,
+  goalLeft: number,
+  goalWidth: number,
+  amplitudeRatio = KEEPER_AMPLITUDE_RATIO,
+): number {
+  const center = goalLeft + goalWidth / 2
+  const amplitude = goalWidth * amplitudeRatio
+  return center - amplitude * Math.cos(phase)
 }
 
 export type SwipePoint = {
