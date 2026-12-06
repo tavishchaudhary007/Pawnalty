@@ -12,6 +12,13 @@ export type MatchPair = {
   teamB: TeamStanding
 }
 
+const renderCacheKeys = new WeakMap<HTMLElement, string>()
+
+/** Clears cached DOM render signature for a container (e.g. before custom error states). */
+export function invalidateRenderCache(container: HTMLElement): void {
+  renderCacheKeys.delete(container)
+}
+
 /** Builds a matchup pairing your team against a background keeper for the pitch engine. */
 export function buildPrimaryMatchPair(
   yourTeam: TeamStanding,
@@ -34,6 +41,9 @@ export function renderPlayButtonCard(
   isLoggedIn: boolean,
   onPlay: () => void,
 ): void {
+  const key = `play|${isLoggedIn ? 1 : 0}|${yourTeam.id}|${yourTeam.name}|${yourTeam.goals}|${yourTeam.color}|${yourTeam.accent}|${yourTeam.crestStyle}|${yourTeam.iconUrl ?? ''}`
+  if (renderCacheKeys.get(container) === key) return
+
   container.replaceChildren()
 
   const btn = document.createElement('button')
@@ -70,6 +80,7 @@ export function renderPlayButtonCard(
 
   btn.append(left, playPill)
   container.append(btn)
+  renderCacheKeys.set(container, key)
 }
 
 /** Renders the Standings tab rows with pale blue rank pill on your team's row. */
@@ -79,16 +90,23 @@ export function renderStandingsRows(
   selectedTeamId: string | null,
   emptyMessage = 'No subreddit teams on the board yet — kick off!',
 ): void {
-  container.replaceChildren()
   if (teams.length === 0) {
+    const emptyKey = `standings-empty|${emptyMessage}`
+    if (renderCacheKeys.get(container) === emptyKey) return
+    container.replaceChildren()
     const empty = document.createElement('p')
     empty.className = 'empty-state'
     empty.textContent = emptyMessage
     container.append(empty)
+    renderCacheKeys.set(container, emptyKey)
     return
   }
 
   const sorted = [...teams].sort((a, b) => b.goals - a.goals)
+  const key = `standings|${selectedTeamId ?? ''}|${sorted.map(t => `${t.id}:${t.name}:${t.goals}:${t.color}:${t.accent}:${t.crestStyle}:${t.iconUrl ?? ''}`).join(',')}`
+  if (renderCacheKeys.get(container) === key) return
+
+  container.replaceChildren()
 
   sorted.forEach((team, idx) => {
     const row = document.createElement('div')
@@ -114,6 +132,7 @@ export function renderStandingsRows(
     row.append(rank, crestBox, name, goals)
     container.append(row)
   })
+  renderCacheKeys.set(container, key)
 }
 
 function createLeaderboardPlayerRow(
@@ -180,18 +199,31 @@ export function renderPersonalLeaderboard(
     emptyMessage?: string
   },
 ): void {
-  container.replaceChildren()
-
   if (players.length === 0) {
+    const emptyMsg =
+      opts.emptyMessage ?? 'No streaks posted yet — tap Play to kick off!'
+    const emptyKey = `lb-empty|${emptyMsg}`
+    if (renderCacheKeys.get(container) === emptyKey) return
+    container.replaceChildren()
     const empty = document.createElement('p')
     empty.className = 'empty-state'
-    empty.textContent =
-      opts.emptyMessage ?? 'No streaks posted yet — tap Play to kick off!'
+    empty.textContent = emptyMsg
     container.append(empty)
+    renderCacheKeys.set(container, emptyKey)
     return
   }
 
   const teamMap = new Map(teams.map(t => [t.id, t]))
+  const key = `lb|${opts.currentUsername ?? ''}|${opts.currentUserRank ?? ''}|${opts.currentUserBest}|${opts.currentUserTeamId ?? ''}|${players
+    .map(p => {
+      const t = p.teamId ? teamMap.get(p.teamId) : undefined
+      return `${p.username}:${p.best}:${p.teamId ?? ''}:${t?.color ?? ''}:${t?.name ?? ''}`
+    })
+    .join(',')}`
+  if (renderCacheKeys.get(container) === key) return
+
+  container.replaceChildren()
+
   let userInTopList = false
 
   players.forEach((player, idx) => {
@@ -225,10 +257,13 @@ export function renderPersonalLeaderboard(
     )
     container.append(createEllipsisRow())
   }
+  renderCacheKeys.set(container, key)
 }
 
 /** Renders a shimmering skeleton placeholder for the Play card during initial load. */
 export function renderPlaySkeleton(container: HTMLElement): void {
+  const key = 'skel:play'
+  if (renderCacheKeys.get(container) === key) return
   const card = document.createElement('div')
   card.className = 'skeleton-play-card'
   card.setAttribute('aria-hidden', 'true')
@@ -254,10 +289,13 @@ export function renderPlaySkeleton(container: HTMLElement): void {
 
   card.append(left, pill)
   container.replaceChildren(card)
+  renderCacheKeys.set(container, key)
 }
 
 /** Renders shimmering skeleton list rows during initial load. */
 export function renderRowsSkeleton(container: HTMLElement, count = 4): void {
+  const key = `skel:rows:${count}`
+  if (renderCacheKeys.get(container) === key) return
   const nodes: HTMLElement[] = []
   for (let i = 0; i < count; i++) {
     const row = document.createElement('div')
@@ -266,4 +304,5 @@ export function renderRowsSkeleton(container: HTMLElement, count = 4): void {
     nodes.push(row)
   }
   container.replaceChildren(...nodes)
+  renderCacheKeys.set(container, key)
 }

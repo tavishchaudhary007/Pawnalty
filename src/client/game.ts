@@ -33,6 +33,7 @@ import {drawFlatSoccerBall, drawKeeperHeadPeek} from './game/dogs.ts'
 import {PenaltyGameEngine} from './game/engine.ts'
 import {
   buildPrimaryMatchPair,
+  invalidateRenderCache,
   type MatchPair,
   renderPersonalLeaderboard,
   renderPlayButtonCard,
@@ -262,6 +263,14 @@ let stadiumBgRafId: number | null = null
 let resizeDebounceId: number | null = null
 let hiddenStartedMs = 0
 let totalHiddenMs = 0
+let lastMenuTotalText = ''
+let lastMenuBestText = ''
+let lastMenuTeamCardKey = ''
+let lastHudLeftText = ''
+let lastHudRightText = ''
+let lastHudLeftCrestKey = ''
+let lastHudRightCrestKey = ''
+let lastGoTeamPillKey = ''
 
 // Picker state
 let pickerReturnScreen: 'menu' | 'play' = 'menu'
@@ -603,10 +612,21 @@ async function refreshLeaderboardInBackground(): Promise<void> {
   }
 }
 
+function handleMenuPlayClick(): void {
+  audio.unlock()
+  startPitchShootout()
+}
+
 function renderMenu(): void {
   if (!initLoaded) {
-    menuResTotalEl.textContent = '-'
-    menuResBestEl.textContent = '-'
+    if (lastMenuTotalText !== '-') {
+      lastMenuTotalText = '-'
+      menuResTotalEl.textContent = '-'
+    }
+    if (lastMenuBestText !== '-') {
+      lastMenuBestText = '-'
+      menuResBestEl.textContent = '-'
+    }
     renderMenuTeamCard()
     renderPlaySkeleton(matchCardsList)
     renderRowsSkeleton(standingsRowsEl, 4)
@@ -616,8 +636,16 @@ function renderMenu(): void {
     return
   }
 
-  menuResTotalEl.textContent = formatFullGoals(userTotalGoals)
-  menuResBestEl.textContent = `${personalBest}`
+  const totalText = formatFullGoals(userTotalGoals)
+  if (lastMenuTotalText !== totalText) {
+    lastMenuTotalText = totalText
+    menuResTotalEl.textContent = totalText
+  }
+  const bestText = `${personalBest}`
+  if (lastMenuBestText !== bestText) {
+    lastMenuBestText = bestText
+    menuResBestEl.textContent = bestText
+  }
 
   syncActiveMatchPair()
   renderMenuTeamCard()
@@ -625,10 +653,7 @@ function renderMenu(): void {
     matchCardsList,
     activeYourTeam,
     username !== null,
-    () => {
-      audio.unlock()
-      startPitchShootout()
-    },
+    handleMenuPlayClick,
   )
   renderStandingsRows(standingsRowsEl, teams, pickedTeam?.slug ?? null)
   renderPersonalLeaderboard(resultsTotalListEl, totalGoalsPlayers, teams, {
@@ -672,6 +697,7 @@ function renderSidePanels(): void {
 
 function renderSidePanelsError(): void {
   for (const el of [sideStandingsListEl, sideDailyListEl]) {
+    invalidateRenderCache(el)
     el.replaceChildren()
     const msg = document.createElement('p')
     msg.className = 'side-panel-state'
@@ -681,6 +707,16 @@ function renderSidePanelsError(): void {
 }
 
 function renderMenuTeamCard(): void {
+  const key = !initLoaded
+    ? 'loading'
+    : username === null
+      ? 'guest'
+      : pickedTeam
+        ? `picked|${pickedTeam.slug}|${pickedTeam.name}|${pickedTeam.color}|${pickedTeam.accent}|${pickedTeam.crestStyle}|${pickedTeam.iconUrl ?? ''}`
+        : 'none'
+  if (lastMenuTeamCardKey === key) return
+  lastMenuTeamCardKey = key
+
   if (!initLoaded) {
     const badgeSkel = document.createElement('div')
     badgeSkel.className = 'skeleton-badge skeleton-shimmer'
@@ -1064,8 +1100,16 @@ function startPitchShootout(): void {
   goStatusMsgEl.textContent = ''
 
   syncActiveMatchPair()
-  hudLeftCrest.replaceChildren(createTeamBadgeElement(activeYourTeam, 32))
-  hudRightCrest.replaceChildren(createTeamBadgeElement(activeRivalTeam, 32))
+  const yourCrestKey = `${activeYourTeam.id}|${activeYourTeam.name}|${activeYourTeam.color}|${activeYourTeam.accent}|${activeYourTeam.crestStyle}|${activeYourTeam.iconUrl ?? ''}`
+  if (lastHudLeftCrestKey !== yourCrestKey) {
+    lastHudLeftCrestKey = yourCrestKey
+    hudLeftCrest.replaceChildren(createTeamBadgeElement(activeYourTeam, 32))
+  }
+  const rivalCrestKey = `${activeRivalTeam.id}|${activeRivalTeam.name}|${activeRivalTeam.color}|${activeRivalTeam.accent}|${activeRivalTeam.crestStyle}|${activeRivalTeam.iconUrl ?? ''}`
+  if (lastHudRightCrestKey !== rivalCrestKey) {
+    lastHudRightCrestKey = rivalCrestKey
+    hudRightCrest.replaceChildren(createTeamBadgeElement(activeRivalTeam, 32))
+  }
   updateBottomHud(false)
 
   engine?.resize()
@@ -1080,16 +1124,28 @@ function updateBottomHud(isGameOver: boolean): void {
   const yourTotal = activeYourTeam.goals + (isGameOver ? 0 : liveGoalsRun)
   const rivalTotal = activeRivalTeam.goals
 
-  hudLeftTotal.textContent = isGameOver
+  const leftText = isGameOver
     ? formatFullGoals(yourTotal)
     : formatShortGoals(yourTotal)
-  hudRightTotal.textContent = isGameOver
+  if (lastHudLeftText !== leftText) {
+    lastHudLeftText = leftText
+    hudLeftTotal.textContent = leftText
+  }
+
+  const rightText = isGameOver
     ? formatFullGoals(rivalTotal)
     : formatShortGoals(rivalTotal)
+  if (lastHudRightText !== rightText) {
+    lastHudRightText = rightText
+    hudRightTotal.textContent = rightText
+  }
 }
 
 function updateGameOverTeamPill(): void {
   if (username === null) {
+    const key = 'guest'
+    if (lastGoTeamPillKey === key) return
+    lastGoTeamPillKey = key
     goTeamBadge.replaceChildren(createTeamBadgeElement(guestFallbackTeam, 22))
     goTeamName.textContent = 'Log in to play for your team'
     goChangeTeamBtn.classList.add('hidden')
@@ -1097,6 +1153,11 @@ function updateGameOverTeamPill(): void {
   }
 
   const displayTeam = pickedTeam ?? activeYourTeam
+  const displayTeamId =
+    'slug' in displayTeam ? displayTeam.slug : displayTeam.id
+  const key = `team|${displayTeamId}|${displayTeam.name}|${displayTeam.color}|${displayTeam.accent}|${displayTeam.crestStyle}|${displayTeam.iconUrl ?? ''}`
+  if (lastGoTeamPillKey === key) return
+  lastGoTeamPillKey = key
   goTeamBadge.replaceChildren(createTeamBadgeElement(displayTeam, 22))
   goTeamName.textContent = displayTeam.name
   goChangeTeamBtn.classList.remove('hidden')
