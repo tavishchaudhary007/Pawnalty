@@ -143,15 +143,6 @@ export type PickTeamRsp = {
   teams: TeamStanding[]
 }
 
-/** Request/response to store the player's selected team in Redis. */
-export type SelectTeamReq = {
-  team: string
-}
-export type SelectTeamRsp = {
-  selectedTeamId: string
-  teams: TeamStanding[]
-}
-
 /** Request/response for `POST /api/score` after a shootout ends. */
 export type SubmitScoreReq = {
   team: string
@@ -261,16 +252,6 @@ export const DEFAULT_TEAMS: readonly TeamConfig[] = [
   },
 ]
 
-const TEAM_PALETTE: readonly Pick<
-  TeamConfig,
-  'id' | 'color' | 'accent' | 'crestStyle'
->[] = [
-  {id: 'red', color: '#f4402c', accent: '#ff9689', crestStyle: 'flame'},
-  {id: 'teal', color: '#19b5a5', accent: '#7feae0', crestStyle: 'star'},
-  {id: 'yellow', color: '#ffc83d', accent: '#ffe89a', crestStyle: 'crown'},
-  {id: 'indigo', color: '#5b4bff', accent: '#b4adff', crestStyle: 'diamond'},
-]
-
 function hashString(input: string): number {
   let hash = 2166136261
   for (let i = 0; i < input.length; i++) {
@@ -334,83 +315,6 @@ export function buildTeamVisuals(
   }
 }
 
-/** Picks a deterministic breed for a team, keeping Team 1 default as `hound`. */
-export function pickBreedForTeam(name: string, index: number): DogBreed {
-  if (index === 0) return 'hound'
-  let hash = index * 31
-  for (let i = 0; i < name.length; i++) {
-    hash = (hash * 33 + name.charCodeAt(i)) >>> 0
-  }
-  // Cycle through the remaining 5 distinct breeds for rival teams.
-  const altBreeds: readonly DogBreed[] = [
-    'bulldog',
-    'dachshund',
-    'husky',
-    'pug',
-    'corgi',
-  ]
-  return altBreeds[(hash + index) % altBreeds.length] ?? 'bulldog'
-}
-
-/** Ensures legacy or partial team configs always include a valid breed and crest. */
-export function normalizeTeamConfig(
-  raw: Partial<TeamConfig>,
-  index: number,
-): TeamConfig {
-  const fallback = DEFAULT_TEAMS[index] ?? DEFAULT_TEAMS[0]
-  const name = raw.name?.trim() || fallback?.name || `Team ${index + 1}`
-  const breed =
-    raw.breed && ALL_BREEDS.includes(raw.breed)
-      ? raw.breed
-      : pickBreedForTeam(name, index)
-
-  return {
-    id: raw.id?.trim() || fallback?.id || `team-${index + 1}`,
-    name,
-    color: raw.color || fallback?.color || '#f4402c',
-    accent: raw.accent || fallback?.accent || '#ff9689',
-    breed,
-    crestStyle: raw.crestStyle ?? fallback?.crestStyle ?? 'star',
-    iconUrl: raw.iconUrl ?? null,
-  }
-}
-
-/** Formats creator-entered subreddit input into canonical `r/Name` form. */
-export function formatSubredditName(
-  rawInput: string | undefined,
-  fallback: string,
-): string {
-  const cleaned = (rawInput ?? '')
-    .trim()
-    .replace(/^\/+/, '')
-    .replace(/\s+/g, '')
-  if (!cleaned) return fallback
-  const withPrefix = /^r\//i.test(cleaned)
-    ? `r/${cleaned.slice(2)}`
-    : `r/${cleaned}`
-  const body = withPrefix.slice(2)
-  if (!body) return fallback
-  return withPrefix.slice(0, 28)
-}
-
-/** Builds 4 validated subreddit team configs from creator-supplied names. */
-export function buildTeamsFromNames(
-  names: readonly (string | undefined)[],
-): TeamConfig[] {
-  return TEAM_PALETTE.map((palette, idx) => {
-    const fallback = DEFAULT_TEAMS[idx]?.name ?? `r/team${idx + 1}`
-    const name = formatSubredditName(names[idx], fallback)
-    return {
-      id: palette.id,
-      name,
-      color: palette.color,
-      accent: palette.accent,
-      breed: pickBreedForTeam(name, idx),
-      crestStyle: palette.crestStyle,
-    }
-  })
-}
-
 /** Formats a goal total in short form for the in-play HUD (e.g. `7.44M`, `12.4K`, `420`). */
 export function formatShortGoals(total: number): string {
   const n = Math.max(0, Math.floor(total))
@@ -452,7 +356,6 @@ export const Endpoint = {
   LookupTeam: 'api/team/lookup',
   TeamSuggestions: 'api/team/suggestions',
   PickTeam: 'api/team/pick',
-  SelectTeam: 'api/team',
   Score: 'api/score',
   Leaderboard: 'api/leaderboard',
   Share: 'api/share',
@@ -466,7 +369,6 @@ export const EndpointMethod = {
   [Endpoint.LookupTeam]: 'GET',
   [Endpoint.TeamSuggestions]: 'GET',
   [Endpoint.PickTeam]: 'POST',
-  [Endpoint.SelectTeam]: 'POST',
   [Endpoint.Score]: 'POST',
   [Endpoint.Leaderboard]: 'GET',
   [Endpoint.Share]: 'POST',

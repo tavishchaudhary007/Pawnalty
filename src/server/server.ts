@@ -22,8 +22,6 @@ import {
   normalizeSubredditInput,
   type PickTeamReq,
   type PickTeamRsp,
-  type SelectTeamReq,
-  type SelectTeamRsp,
   type ShareScoreReq,
   type ShareScoreRsp,
   type SubmitScoreReq,
@@ -42,7 +40,6 @@ import {
   dbSavePostMeta,
   dbSetCachedSubredditLookup,
   dbSetUserPickedTeam,
-  dbSetUserTeam,
 } from './db.ts'
 
 type AnyRsp =
@@ -50,7 +47,6 @@ type AnyRsp =
   | TeamLookupRsp
   | TeamSuggestionsRsp
   | PickTeamRsp
-  | SelectTeamRsp
   | SubmitScoreRsp
   | LeaderboardRsp
   | ShareScoreRsp
@@ -127,9 +123,6 @@ async function route(
         break
       case Endpoint.PickTeam:
         rsp = await routePickTeam(reqMsg)
-        break
-      case Endpoint.SelectTeam:
-        rsp = await routeSelectTeam(reqMsg)
         break
       case Endpoint.Score:
         rsp = await routeScore(reqMsg)
@@ -353,32 +346,6 @@ async function routePickTeam(reqMsg: IncomingMessage): Promise<PickTeamRsp> {
     nextChangeAtMs: saved.nextChangeAtMs,
     teams: leaderboard.teams,
   }
-}
-
-async function routeSelectTeam(
-  reqMsg: IncomingMessage,
-): Promise<SelectTeamRsp> {
-  const t3 = requirePostId()
-  const username = requireUsername()
-  const body = await readJson<Partial<SelectTeamReq>>(reqMsg)
-
-  if (typeof body.team !== 'string') {
-    throw new HttpError(400, 'team is required')
-  }
-
-  const team = await dbResolveTeam(t3, body.team)
-  if (!team) {
-    throw new HttpError(400, 'Unknown team for this match')
-  }
-
-  await dbSetUserTeam(t3, username, team.id)
-  const leaderboard = await dbGetLeaderboard(
-    t3,
-    context.userId,
-    username,
-    context.postData,
-  )
-  return {selectedTeamId: team.id, teams: leaderboard.teams}
 }
 
 async function routeScore(reqMsg: IncomingMessage): Promise<SubmitScoreRsp> {

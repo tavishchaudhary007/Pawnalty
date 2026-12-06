@@ -7,7 +7,6 @@ import {
   type LeaderboardEntry,
   type LeaderboardRsp,
   normalizeSubredditInput,
-  normalizeTeamConfig,
   type PickedTeam,
   PRESET_SUGGESTED_SUBREDDITS,
   SUBREDDIT_CACHE_TTL_SEC,
@@ -73,21 +72,6 @@ type StoredTeamMeta = {
   iconUrl: string | null
 }
 
-function parseTeamArray(value: unknown): TeamConfig[] | null {
-  if (!Array.isArray(value) || value.length !== 4) return null
-  const valid = value.every(
-    item =>
-      typeof item === 'object' &&
-      item !== null &&
-      typeof (item as TeamConfig).id === 'string' &&
-      typeof (item as TeamConfig).name === 'string',
-  )
-  if (!valid) return null
-  return value.map((item, idx) =>
-    normalizeTeamConfig(item as Partial<TeamConfig>, idx),
-  )
-}
-
 function parseTeamMeta(raw: string | null | undefined): StoredTeamMeta | null {
   if (!raw) return null
   try {
@@ -112,30 +96,6 @@ export async function dbSavePostMeta(
     redis.set(teamsConfigKey(t3), JSON.stringify(teams)),
     redis.set(postTitleKey(t3), postTitle),
   ])
-}
-
-/** Resolves any legacy post-level teams (or defaults). */
-export async function dbGetPostTeams(
-  t3: T3,
-  postData: JsonObject | undefined,
-): Promise<TeamConfig[]> {
-  if (postData) {
-    const fromPostData = parseTeamArray(postData.teams)
-    if (fromPostData) return fromPostData
-  }
-
-  const raw = await redis.get(teamsConfigKey(t3))
-  if (raw) {
-    try {
-      const parsed: unknown = JSON.parse(raw)
-      const fromRedis = parseTeamArray(parsed)
-      if (fromRedis) return fromRedis
-    } catch {
-      // Ignore malformed stored JSON and fall back to defaults.
-    }
-  }
-
-  return [...DEFAULT_TEAMS]
 }
 
 /** Resolves the post title configured by the creator, or a default title. */
@@ -371,15 +331,6 @@ export async function dbResolveTeam(
   const rawMeta = await redis.hGet(TEAM_META_KEY, slug)
   const meta = parseTeamMeta(rawMeta)
   return buildTeamVisuals(slug, meta?.name, meta?.iconUrl ?? null)
-}
-
-/** Persists the user's selected team in Redis for this post. */
-export async function dbSetUserTeam(
-  t3: T3,
-  username: string,
-  teamId: string,
-): Promise<void> {
-  await redis.hSet(userTeamsKey(t3), {[username]: teamId})
 }
 
 /**

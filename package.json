@@ -5,9 +5,11 @@
   "license": "BSD-3-Clause",
   "type": "module",
   "scripts": {
-    "build": "npm run build:client -- --metafile=dist/client.meta.json --minify && npm run build:server -- --metafile=dist/server.meta.json --minify",
+    "build": "npm run build:client:prod && npm run build:server:prod",
     "build:client": "esbuild --bundle --log-level=warning --sourcemap=linked --target=es2023 --format=esm --outdir=public --platform=browser src/client/splash.ts src/client/game.ts",
+    "build:client:prod": "node -e \"import('node:fs').then(fs=>{fs.rmSync('public/game.js.map',{force:true});fs.rmSync('public/splash.js.map',{force:true})})\" && esbuild --bundle --log-level=warning --target=es2023 --format=esm --outdir=public --platform=browser --metafile=dist/client.meta.json --minify src/client/splash.ts src/client/game.ts",
     "build:server": "esbuild --bundle --log-level=warning --sourcemap=linked --target=es2023 --format=cjs --outdir=dist/server --platform=node src/server/index.ts",
+    "build:server:prod": "npm run build:server -- --metafile=dist/server.meta.json --minify",
     "clean": "node scripts/clean.mjs",
     "format": "npm run lint -- --fix",
     "lint": "biome check --error-on-warnings",
