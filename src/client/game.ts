@@ -261,6 +261,7 @@ let menuRafId: number | null = null
 let stadiumBgRafId: number | null = null
 let pickerRenderedKey = ''
 let resizeDebounceId: number | null = null
+let pendingGoalHudId: number | null = null
 let hiddenStartedMs = 0
 let totalHiddenMs = 0
 let lastMenuTotalText = ''
@@ -281,16 +282,28 @@ let pendingCandidate: LookupCandidate | null = null
 let lastLookupQuery = ''
 let isSavingTeam = false
 
+function clearPendingGoalHud(): void {
+  if (pendingGoalHudId !== null) {
+    window.clearTimeout(pendingGoalHudId)
+    pendingGoalHudId = null
+  }
+}
+
 async function init(): Promise<void> {
   setupStaticIcons()
 
   engine = new PenaltyGameEngine(pitchCanvas, audio, {
     onGoalScored: streak => {
       liveGoalsRun = streak
-      updateBottomHud(false)
-      if (personalBest > 0 && streak > personalBest) {
-        newBestPill.classList.remove('hidden')
-      }
+      clearPendingGoalHud()
+      pendingGoalHudId = window.setTimeout(() => {
+        pendingGoalHudId = null
+        if (currentScreen !== 'play') return
+        updateBottomHud(false)
+        if (personalBest > 0 && liveGoalsRun > personalBest) {
+          newBestPill.classList.remove('hidden')
+        }
+      }, 0)
     },
     onShotStart: () => {},
     onRoundEnd: result => {
@@ -403,6 +416,7 @@ async function init(): Promise<void> {
   })
 
   playExitBtn.addEventListener('click', () => {
+    clearPendingGoalHud()
     engine?.stop()
     showScreen('menu')
     renderMenu()
@@ -414,6 +428,7 @@ async function init(): Promise<void> {
   })
 
   goViewStandingsBtn.addEventListener('click', () => {
+    clearPendingGoalHud()
     engine?.stop()
     showScreen('menu')
     setMenuTab('standings')
@@ -1083,6 +1098,7 @@ function startPitchShootout(): void {
     return
   }
 
+  clearPendingGoalHud()
   audio.stopOpeningScreen()
   audio.enableConstantCrowd()
   audio.unlock()
@@ -1159,6 +1175,7 @@ function updateGameOverTeamPill(): void {
 }
 
 async function handleRoundEnd(streak: number): Promise<void> {
+  clearPendingGoalHud()
   liveGoalsRun = streak
   hasSharedRun = false
 
