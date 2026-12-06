@@ -180,6 +180,9 @@ const pickerSuggestionsList = document.getElementById(
 ) as HTMLDivElement
 
 // Play & Game Over elements
+const pitchCrowdCanvas = document.getElementById(
+  'pitch-crowd-canvas',
+) as HTMLCanvasElement
 const pitchCanvas = document.getElementById('pitch-canvas') as HTMLCanvasElement
 const playMuteBtn = document.getElementById(
   'play-mute-btn',
@@ -292,24 +295,29 @@ function clearPendingGoalHud(): void {
 async function init(): Promise<void> {
   setupStaticIcons()
 
-  engine = new PenaltyGameEngine(pitchCanvas, audio, {
-    onGoalScored: streak => {
-      liveGoalsRun = streak
-      clearPendingGoalHud()
-      pendingGoalHudId = window.setTimeout(() => {
-        pendingGoalHudId = null
-        if (currentScreen !== 'play') return
-        updateBottomHud(false)
-        if (personalBest > 0 && liveGoalsRun > personalBest) {
-          newBestPill.classList.remove('hidden')
-        }
-      }, 0)
+  engine = new PenaltyGameEngine(
+    pitchCanvas,
+    audio,
+    {
+      onGoalScored: streak => {
+        liveGoalsRun = streak
+        clearPendingGoalHud()
+        pendingGoalHudId = window.setTimeout(() => {
+          pendingGoalHudId = null
+          if (currentScreen !== 'play') return
+          updateBottomHud(false)
+          if (personalBest > 0 && liveGoalsRun > personalBest) {
+            newBestPill.classList.remove('hidden')
+          }
+        }, 0)
+      },
+      onShotStart: () => {},
+      onRoundEnd: result => {
+        void handleRoundEnd(result.streak)
+      },
     },
-    onShotStart: () => {},
-    onRoundEnd: result => {
-      void handleRoundEnd(result.streak)
-    },
-  })
+    pitchCrowdCanvas,
+  )
 
   const scheduleDebouncedResizes = () => {
     if (resizeDebounceId !== null) {

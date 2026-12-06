@@ -220,6 +220,12 @@ const CROWD_BOKEH = [
 export class PenaltyGameEngine {
   private readonly canvas: HTMLCanvasElement
   private readonly ctx: CanvasRenderingContext2D
+  private readonly crowdCanvas: HTMLCanvasElement | null
+  private readonly crowdCtx: CanvasRenderingContext2D | null
+  private readonly crowdPadCss = 16
+  private cachedDpr = 1
+  private lastCrowdBlurCss = ''
+  private lastPlaySkyBgKey = ''
   private readonly audio: SoundEffects
   private readonly callbacks: EngineCallbacks
 
@@ -297,6 +303,8 @@ export class PenaltyGameEngine {
   private pitchCacheKey = ''
   private netCacheCanvas: HTMLCanvasElement | null = null
   private netCacheKey = ''
+  private saveBokehCacheCanvas: HTMLCanvasElement | null = null
+  private saveBokehCacheKey = ''
   private netSpringDirty = false
   private readonly netDots: NetBallDot[] = []
   private readonly netDotPool: NetBallDot[] = []
@@ -308,11 +316,14 @@ export class PenaltyGameEngine {
     canvas: HTMLCanvasElement,
     audio: SoundEffects,
     callbacks: EngineCallbacks,
+    crowdCanvas: HTMLCanvasElement | null = null,
   ) {
     const ctx = canvas.getContext('2d')
     if (!ctx) throw new Error('Canvas 2D context unavailable')
     this.canvas = canvas
     this.ctx = ctx
+    this.crowdCanvas = crowdCanvas
+    this.crowdCtx = crowdCanvas ? crowdCanvas.getContext('2d') : null
     this.audio = audio
     this.callbacks = callbacks
     this.netNodes = Array.from({length: this.netCols * this.netRows}, () => ({
@@ -479,11 +490,23 @@ export class PenaltyGameEngine {
     this.cachedRectLeft = rect.left
     this.cachedRectTop = rect.top
     const dpr = Math.min(window.devicePixelRatio || 1, 2.5)
+    this.cachedDpr = dpr
     const targetW = Math.round(rect.width * dpr)
     const targetH = Math.round(rect.height * dpr)
     if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
       this.canvas.width = targetW
       this.canvas.height = targetH
+    }
+    if (this.crowdCanvas) {
+      const crowdW = Math.round((rect.width + this.crowdPadCss * 2) * dpr)
+      const crowdH = Math.round((rect.height + this.crowdPadCss * 2) * dpr)
+      if (
+        this.crowdCanvas.width !== crowdW ||
+        this.crowdCanvas.height !== crowdH
+      ) {
+        this.crowdCanvas.width = crowdW
+        this.crowdCanvas.height = crowdH
+      }
     }
     this.cachedPointerLayout = getStageLayout(rect.width, rect.height)
     this.cachedCanvasLayout = getStageLayout(
@@ -491,13 +514,41 @@ export class PenaltyGameEngine {
       this.canvas.height,
     )
     this.cachedCameraView = getCameraView(this.cachedCanvasLayout.stageH)
+    this.syncPlaySkyBackground(this.cachedPointerLayout)
     this.cachedCrowdGrad = null
     this.cachedHazeGrad = null
     this.cachedFarTurfGrad = null
     this.pitchCacheKey = ''
     this.netCacheKey = ''
+    this.saveBokehCacheKey = ''
     this.netBaseStageH = -1
     this.hasLayoutCache = true
+  }
+
+  private syncPlaySkyBackground(ptrLayout: {
+    scale: number
+    offsetX: number
+    offsetY: number
+    stageH: number
+  }): void {
+    if (!this.crowdCtx || typeof document === 'undefined') return
+    const playEl = this.canvas.parentElement
+    if (!playEl) return
+    const view = getCameraView(ptrLayout.stageH)
+    projectInto(0, view.pitchEndWy, 0, view, SCRATCH_PT_A)
+    const hoardingTopY = SCRATCH_PT_A.y - view.hoardingHeightPx
+    const skyTopPx = ptrLayout.offsetY
+    const skyMidPx = ptrLayout.offsetY + hoardingTopY * 0.55 * ptrLayout.scale
+    const skyEndPx = ptrLayout.offsetY + hoardingTopY * ptrLayout.scale
+    const tierTopPx = ptrLayout.offsetY + 12 * ptrLayout.scale
+    const tierBarPx = 4 * ptrLayout.scale
+    const tierStepPx = 11 * ptrLayout.scale
+    const key = `${skyTopPx.toFixed(1)}|${skyEndPx.toFixed(1)}|${tierBarPx.toFixed(2)}`
+    if (this.lastPlaySkyBgKey === key) return
+    this.lastPlaySkyBgKey = key
+    playEl.style.background =
+      `repeating-linear-gradient(to bottom, rgba(110, 79, 38, 0.09) 0 ${tierBarPx.toFixed(2)}px, transparent ${tierBarPx.toFixed(2)}px ${tierStepPx.toFixed(2)}px) 0 ${tierTopPx.toFixed(1)}px / 100% ${Math.max(0, skyEndPx - tierTopPx).toFixed(1)}px no-repeat, ` +
+      `linear-gradient(to bottom, #c8a876 ${skyTopPx.toFixed(1)}px, #b89764 ${skyMidPx.toFixed(1)}px, #ab8b5a ${skyEndPx.toFixed(1)}px, #ab8b5a 100%)`
   }
 
   private startLoop(): void {
@@ -1478,8 +1529,29 @@ export class PenaltyGameEngine {
 
     ctx.save()
     ctx.setTransform(1, 0, 0, 1, 0, 0)
-    ctx.fillStyle = this.saveFlashAlpha > 0 ? '#2b3a9e' : '#3a9d3f'
-    ctx.fillRect(0, 0, cw, ch)
+    if (this.crowdCtx && this.crowdCanvas) {
+      ctx.clearRect(0, 0, cw, ch)
+      if (this.saveFlashAlpha > 0) {
+        ctx.fillStyle = '#2b3a9e'
+        ctx.fillRect(
+          0,
+          ch - Math.ceil(16 * layout.scale),
+          cw,
+          Math.ceil(16 * layout.scale) + 2,
+        )
+      } else {
+        ctx.fillStyle = '#3a9d3f'
+        ctx.fillRect(
+          0,
+          ch - Math.ceil(16 * layout.scale),
+          cw,
+          Math.ceil(16 * layout.scale) + 2,
+        )
+      }
+    } else {
+      ctx.fillStyle = this.saveFlashAlpha > 0 ? '#2b3a9e' : '#3a9d3f'
+      ctx.fillRect(0, 0, cw, ch)
+    }
 
     let shakeX = 0
     let shakeY = 0
@@ -1492,6 +1564,47 @@ export class PenaltyGameEngine {
       const mag = this.shakeStrength * p * p
       shakeX = Math.sin(elapsedSec * 36) * mag * 0.85
       shakeY = Math.cos(elapsedSec * 29) * mag * 0.38
+    }
+
+    // Draw blurred bokeh crowd + blurred cheer wave on background GPU-composited canvas.
+    if (this.crowdCtx && this.crowdCanvas) {
+      const crowdBleedX = 360
+      const blurPx = (this.crowdCheerTimer > 0 ? 4.2 : 5) / this.cachedDpr
+      const nextBlurCss = `${blurPx.toFixed(2)}px`
+      if (this.lastCrowdBlurCss !== nextBlurCss) {
+        this.lastCrowdBlurCss = nextBlurCss
+        this.crowdCanvas.style.setProperty('--crowd-blur-px', nextBlurCss)
+      }
+      const cCtx = this.crowdCtx
+      const padBitmap = this.crowdPadCss * this.cachedDpr
+      cCtx.save()
+      cCtx.setTransform(1, 0, 0, 1, 0, 0)
+      cCtx.clearRect(0, 0, this.crowdCanvas.width, this.crowdCanvas.height)
+      cCtx.translate(
+        padBitmap + layout.offsetX + shakeX * layout.scale,
+        padBitmap + layout.offsetY + shakeY * layout.scale,
+      )
+      cCtx.scale(layout.scale, layout.scale)
+      this.drawCrowdCirclesOnly(
+        elapsedSec,
+        view,
+        cCtx,
+        crowdBleedX,
+        false,
+        true,
+      )
+      if (this.crowdCheerTimer > 0) {
+        projectInto(0, view.pitchEndWy, 0, view, SCRATCH_PT_A)
+        const hoardingTopY = SCRATCH_PT_A.y - view.hoardingHeightPx
+        this.drawCrowdCheerBlurredLayer(
+          cCtx,
+          320,
+          hoardingTopY,
+          elapsedSec,
+          false,
+        )
+      }
+      cCtx.restore()
     }
 
     ctx.translate(
@@ -1561,8 +1674,14 @@ export class PenaltyGameEngine {
       ctx.fillRect(-bleedX, 0, STAGE_W + bleedX * 2, layout.stageH)
 
       ctx.save()
-      ctx.globalAlpha = 0.14
-      this.drawCrowdCirclesOnly(elapsedSec, view)
+      if (this.crowdCtx) {
+        // drawCrowdCirclesOnly overwrites globalAlpha with each orb's own opacity;
+        // match its rendered opacity directly when blitting the cached bokeh layer.
+        this.drawCachedSaveBokeh(bleedX, layout.scale, view)
+      } else {
+        ctx.globalAlpha = 0.14
+        this.drawCrowdCirclesOnly(elapsedSec, view)
+      }
       ctx.restore()
 
       // Faint goal silhouette in pale navy so the pitch structure reads through the tint!
@@ -1599,6 +1718,8 @@ export class PenaltyGameEngine {
     view: CameraView,
     ctx: CanvasRenderingContext2D = this.ctx,
     bleedX = 360,
+    useCanvasFilter = true,
+    allowVerticalBleed = false,
   ): void {
     projectInto(0, view.pitchEndWy, 0, view, SCRATCH_PT_A)
     const pitchTopY = SCRATCH_PT_A.y
@@ -1607,9 +1728,15 @@ export class PenaltyGameEngine {
     const tileShifts = bleedX > 420 ? TILE_SHIFTS_WIDE : TILE_SHIFTS_SINGLE
     ctx.save()
     ctx.beginPath()
-    ctx.rect(-bleedX, 0, STAGE_W + bleedX * 2, hoardingTopY)
+    if (allowVerticalBleed) {
+      ctx.rect(-bleedX, -32, STAGE_W + bleedX * 2, hoardingTopY + 32)
+    } else {
+      ctx.rect(-bleedX, 0, STAGE_W + bleedX * 2, hoardingTopY)
+    }
     ctx.clip()
-    ctx.filter = cheer > 0 ? 'blur(4.2px)' : 'blur(5px)'
+    if (useCanvasFilter) {
+      ctx.filter = cheer > 0 ? 'blur(4.2px)' : 'blur(5px)'
+    }
     for (const shift of tileShifts) {
       for (let i = 0; i < CROWD_BOKEH.length; i++) {
         const b = CROWD_BOKEH[i]
@@ -1662,41 +1789,44 @@ export class PenaltyGameEngine {
     const pitchTopY = SCRATCH_PT_A.y
     const hoardingTopY = pitchTopY - view.hoardingHeightPx
 
-    // Distant warm golden bokeh stadium stands well behind the far goal apron.
-    let crowdGrad: CanvasGradient
-    if (
-      ctx === this.ctx &&
-      this.cachedCrowdGrad &&
-      this.cachedCrowdTopBleed === topBleed &&
-      this.cachedCrowdHoardingTopY === hoardingTopY
-    ) {
-      crowdGrad = this.cachedCrowdGrad
-    } else {
-      crowdGrad = ctx.createLinearGradient(0, -topBleed, 0, hoardingTopY)
-      crowdGrad.addColorStop(0, '#c8a876')
-      crowdGrad.addColorStop(0.55, '#b89764')
-      crowdGrad.addColorStop(1, '#ab8b5a')
-      if (ctx === this.ctx) {
-        this.cachedCrowdGrad = crowdGrad
-        this.cachedCrowdTopBleed = topBleed
-        this.cachedCrowdHoardingTopY = hoardingTopY
+    const useSeparatedCrowdLayer = ctx === this.ctx && this.crowdCtx !== null
+    if (!useSeparatedCrowdLayer) {
+      // Distant warm golden bokeh stadium stands well behind the far goal apron.
+      let crowdGrad: CanvasGradient
+      if (
+        ctx === this.ctx &&
+        this.cachedCrowdGrad &&
+        this.cachedCrowdTopBleed === topBleed &&
+        this.cachedCrowdHoardingTopY === hoardingTopY
+      ) {
+        crowdGrad = this.cachedCrowdGrad
+      } else {
+        crowdGrad = ctx.createLinearGradient(0, -topBleed, 0, hoardingTopY)
+        crowdGrad.addColorStop(0, '#c8a876')
+        crowdGrad.addColorStop(0.55, '#b89764')
+        crowdGrad.addColorStop(1, '#ab8b5a')
+        if (ctx === this.ctx) {
+          this.cachedCrowdGrad = crowdGrad
+          this.cachedCrowdTopBleed = topBleed
+          this.cachedCrowdHoardingTopY = hoardingTopY
+        }
       }
-    }
-    ctx.fillStyle = crowdGrad
-    ctx.fillRect(
-      -bleedX,
-      -topBleed,
-      STAGE_W + bleedX * 2,
-      hoardingTopY + topBleed,
-    )
+      ctx.fillStyle = crowdGrad
+      ctx.fillRect(
+        -bleedX,
+        -topBleed,
+        STAGE_W + bleedX * 2,
+        hoardingTopY + topBleed,
+      )
 
-    // Fine distant seating tiers so the stands read far away behind the goalnet.
-    ctx.fillStyle = 'rgba(110, 79, 38, 0.09)'
-    const tierStartY = 12 - Math.ceil(topBleed / 11) * 11
-    for (let y = tierStartY; y < hoardingTopY - 4; y += 11) {
-      ctx.fillRect(-bleedX, y, STAGE_W + bleedX * 2, 4)
+      // Fine distant seating tiers so the stands read far away behind the goalnet.
+      ctx.fillStyle = 'rgba(110, 79, 38, 0.09)'
+      const tierStartY = 12 - Math.ceil(topBleed / 11) * 11
+      for (let y = tierStartY; y < hoardingTopY - 4; y += 11) {
+        ctx.fillRect(-bleedX, y, STAGE_W + bleedX * 2, 4)
+      }
+      this.drawCrowdCirclesOnly(elapsedSec, view, ctx, Math.max(360, bleedX))
     }
-    this.drawCrowdCirclesOnly(elapsedSec, view, ctx, Math.max(360, bleedX))
 
     // Warm atmospheric distance haze separating the far stadium stands from the field.
     const isDynamicCheer = ctx === this.ctx && this.crowdCheerTimer > 0
@@ -1798,6 +1928,64 @@ export class PenaltyGameEngine {
     ctx.fillRect(-bleedX, pitchTopY - 1.5, STAGE_W + bleedX * 2, 1.5)
   }
 
+  private drawCrowdCheerBlurredLayer(
+    ctx: CanvasRenderingContext2D,
+    bleedX: number,
+    hoardingTopY: number,
+    elapsedSec: number,
+    useCanvasFilter: boolean,
+  ): void {
+    const cheer = clamp(this.crowdCheerTimer / 1.15, 0, 1)
+    if (cheer <= 0 || hoardingTopY <= 10) return
+
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(-bleedX, -32, STAGE_W + bleedX * 2, hoardingTopY + 32)
+    ctx.clip()
+
+    // 2. Blurred leaping bokeh lights & team-colored cheer wave inside the stands.
+    const teamColor = this.yourTeam?.color ?? '#22c55e'
+    const teamAccent = this.yourTeam?.accent ?? '#ffc83d'
+    const cheerAge = 1.55 - this.crowdCheerTimer
+    if (useCanvasFilter) {
+      ctx.filter = 'blur(4.2px)'
+    }
+    const waveOrbCount = 24
+    for (let i = 0; i < waveOrbCount; i++) {
+      const bx = -130 + (i / (waveOrbCount - 1)) * (STAGE_W + 260)
+      const wave = Math.max(0, Math.sin(elapsedSec * 10 - bx * 0.016))
+      const hop = Math.abs(Math.sin(elapsedSec * 18 + i * 1.1))
+      const riseOffset = ((i * 17) % 34) + (hop * 14 + wave * 12) * cheer
+      const by = Math.max(12, hoardingTopY - 8 - riseOffset)
+      const r = (6.5 + (i % 3) * 1.6) * (1 + wave * 0.25 * cheer)
+
+      ctx.globalAlpha = (0.48 + 0.36 * wave) * cheer
+      ctx.fillStyle =
+        i % 3 === 0 ? teamColor : i % 3 === 1 ? teamAccent : '#fff7d6'
+      ctx.beginPath()
+      ctx.arc(bx, by, r, 0, Math.PI * 2)
+      ctx.fill()
+    }
+
+    // 3. Soft glowing rising celebration embers/lights floating upward across the stands.
+    for (let i = 0; i < 14; i++) {
+      const ex =
+        -60 +
+        ((i * 41) % (STAGE_W + 120)) +
+        Math.sin(elapsedSec * 6 + i * 1.4) * 9
+      const travel =
+        (i * 19 + cheerAge * (34 + (i % 4) * 10)) %
+        Math.max(24, hoardingTopY - 10)
+      const ey = hoardingTopY - 6 - travel
+      ctx.globalAlpha = 0.72 * cheer
+      ctx.fillStyle = i % 2 === 0 ? '#fffbeb' : teamAccent
+      ctx.beginPath()
+      ctx.arc(ex, ey, 3.6 + (i % 3) * 0.9, 0, Math.PI * 2)
+      ctx.fill()
+    }
+    ctx.restore()
+  }
+
   private drawCrowdCheerCelebration(
     bleedX: number,
     hoardingTopY: number,
@@ -1833,46 +2021,15 @@ export class PenaltyGameEngine {
     ctx.fillRect(-bleedX, 0, STAGE_W + bleedX * 2, hoardingTopY)
     ctx.globalAlpha = 1
 
-    // 2. Blurred leaping bokeh lights & team-colored cheer wave inside the stands.
-    const teamColor = this.yourTeam?.color ?? '#22c55e'
-    const teamAccent = this.yourTeam?.accent ?? '#ffc83d'
-    const cheerAge = 1.55 - this.crowdCheerTimer
-    ctx.save()
-    ctx.filter = 'blur(4.2px)'
-    const waveOrbCount = 24
-    for (let i = 0; i < waveOrbCount; i++) {
-      const bx = -130 + (i / (waveOrbCount - 1)) * (STAGE_W + 260)
-      const wave = Math.max(0, Math.sin(elapsedSec * 10 - bx * 0.016))
-      const hop = Math.abs(Math.sin(elapsedSec * 18 + i * 1.1))
-      const riseOffset = ((i * 17) % 34) + (hop * 14 + wave * 12) * cheer
-      const by = Math.max(12, hoardingTopY - 8 - riseOffset)
-      const r = (6.5 + (i % 3) * 1.6) * (1 + wave * 0.25 * cheer)
-
-      ctx.globalAlpha = (0.48 + 0.36 * wave) * cheer
-      ctx.fillStyle =
-        i % 3 === 0 ? teamColor : i % 3 === 1 ? teamAccent : '#fff7d6'
-      ctx.beginPath()
-      ctx.arc(bx, by, r, 0, Math.PI * 2)
-      ctx.fill()
+    if (!this.crowdCtx) {
+      this.drawCrowdCheerBlurredLayer(
+        ctx,
+        bleedX,
+        hoardingTopY,
+        elapsedSec,
+        true,
+      )
     }
-
-    // 3. Soft glowing rising celebration embers/lights floating upward across the stands.
-    for (let i = 0; i < 14; i++) {
-      const ex =
-        -60 +
-        ((i * 41) % (STAGE_W + 120)) +
-        Math.sin(elapsedSec * 6 + i * 1.4) * 9
-      const travel =
-        (i * 19 + cheerAge * (34 + (i % 4) * 10)) %
-        Math.max(24, hoardingTopY - 10)
-      const ey = hoardingTopY - 6 - travel
-      ctx.globalAlpha = 0.72 * cheer
-      ctx.fillStyle = i % 2 === 0 ? '#fffbeb' : teamAccent
-      ctx.beginPath()
-      ctx.arc(ex, ey, 3.6 + (i % 3) * 0.9, 0, Math.PI * 2)
-      ctx.fill()
-    }
-    ctx.restore()
 
     // 4. Crisp stadium camera flash pops + 4-point sparkles across the terrace.
     const flashBand = Math.max(24, Math.round(hoardingTopY - 18))
@@ -1894,6 +2051,55 @@ export class PenaltyGameEngine {
     ctx.restore()
 
     ctx.restore()
+  }
+
+  private drawCachedSaveBokeh(
+    bleedX: number,
+    stageScale: number,
+    view: CameraView,
+  ): void {
+    if (typeof document === 'undefined' || stageScale <= 0) {
+      this.drawCrowdCirclesOnly(0, view)
+      return
+    }
+    projectInto(0, view.pitchEndWy, 0, view, SCRATCH_PT_A)
+    const hoardingTopY = Math.max(1, SCRATCH_PT_A.y - view.hoardingHeightPx)
+    const stageTotalW = STAGE_W + bleedX * 2
+    const pxW = Math.max(1, Math.round(stageTotalW * stageScale))
+    const pxH = Math.max(1, Math.round(hoardingTopY * stageScale))
+    const key = `${pxW}x${pxH}|${view.stageH}|${bleedX}`
+    if (!this.saveBokehCacheCanvas || this.saveBokehCacheKey !== key) {
+      if (!this.saveBokehCacheCanvas) {
+        this.saveBokehCacheCanvas = document.createElement('canvas')
+      }
+      this.saveBokehCacheCanvas.width = pxW
+      this.saveBokehCacheCanvas.height = pxH
+      const bCtx = this.saveBokehCacheCanvas.getContext('2d')
+      if (!bCtx) {
+        this.drawCrowdCirclesOnly(0, view)
+        return
+      }
+      bCtx.setTransform(stageScale, 0, 0, stageScale, bleedX * stageScale, 0)
+      const prevCheer = this.crowdCheerTimer
+      this.crowdCheerTimer = 0
+      this.drawCrowdCirclesOnly(
+        0,
+        view,
+        bCtx,
+        Math.max(360, bleedX),
+        true,
+        false,
+      )
+      this.crowdCheerTimer = prevCheer
+      this.saveBokehCacheKey = key
+    }
+    this.ctx.drawImage(
+      this.saveBokehCacheCanvas,
+      -bleedX,
+      0,
+      stageTotalW,
+      hoardingTopY,
+    )
   }
 
   private drawCachedPitch(
