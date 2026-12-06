@@ -287,6 +287,11 @@ export class PenaltyGameEngine {
   private cachedHazeHoardingTopY = Number.NaN
   private cachedFarTurfGrad: CanvasGradient | null = null
   private cachedFarTurfPitchTopY = Number.NaN
+  private pitchCacheCanvas: HTMLCanvasElement | null = null
+  private pitchCacheKey = ''
+  private netCacheCanvas: HTMLCanvasElement | null = null
+  private netCacheKey = ''
+  private netSpringDirty = false
   private readonly netDots: NetBallDot[] = []
   private readonly bursts: BurstItem[] = []
   private readonly milestoneParades: MilestoneParade[] = []
@@ -469,6 +474,8 @@ export class PenaltyGameEngine {
     this.cachedCrowdGrad = null
     this.cachedHazeGrad = null
     this.cachedFarTurfGrad = null
+    this.pitchCacheKey = ''
+    this.netCacheKey = ''
     this.netBaseStageH = -1
     this.hasLayoutCache = true
   }
@@ -505,6 +512,7 @@ export class PenaltyGameEngine {
   }
 
   private resetNet(): void {
+    this.netSpringDirty = false
     for (const node of this.netNodes) {
       node.dx = 0
       node.dy = 0
@@ -1210,13 +1218,16 @@ export class PenaltyGameEngine {
         if (!node) continue
         node.vy -= strength * falloff * 0.75
         node.vx += dx * strength * falloff * 0.22
+        this.netSpringDirty = true
       }
     }
   }
 
   private updateNet(dt: number): void {
+    if (!this.netSpringDirty) return
     const stiffness = 145
     const damping = 7.6
+    let anyActive = false
     for (let r = 0; r < this.netRows; r++) {
       for (let c = 0; c < this.netCols; c++) {
         const node = this.netNodes[r * this.netCols + c]
@@ -1232,8 +1243,22 @@ export class PenaltyGameEngine {
         node.vy += ay * dt
         node.dx += node.vx * dt
         node.dy += node.vy * dt
+        if (
+          Math.abs(node.dx) > 0.01 ||
+          Math.abs(node.dy) > 0.01 ||
+          Math.abs(node.vx) > 0.01 ||
+          Math.abs(node.vy) > 0.01
+        ) {
+          anyActive = true
+        } else {
+          node.dx = 0
+          node.dy = 0
+          node.vx = 0
+          node.vy = 0
+        }
       }
     }
+    this.netSpringDirty = anyActive
   }
 
   private updateBursts(dt: number): void {
@@ -1422,7 +1447,7 @@ export class PenaltyGameEngine {
     ctx.clip()
 
     this.drawTopCrowdAndHoarding(bleedX, elapsedSec, view)
-    this.drawPitch(bleedX, view)
+    this.drawCachedPitch(bleedX, layout.scale, view)
     if (this.milestoneParades.length > 0) {
       // Positioned clearly farther back on the open turf behind the net (`0.48`)
       // while staying in front of the far hoarding (`0.25`) with larger characters.
@@ -1440,7 +1465,16 @@ export class PenaltyGameEngine {
         )
       }
     }
-    this.drawPerspectiveNetAndGoal(view)
+    const bypassNetCache =
+      this.netBulgeTimer > 0 ||
+      this.postVibration > 0 ||
+      this.netDots.length > 0 ||
+      this.netSpringDirty
+    if (bypassNetCache) {
+      this.drawPerspectiveNetAndGoal(view)
+    } else {
+      this.drawCachedRestingNet(layout.scale, view)
+    }
     if (this.crestConvertElapsed < 0) {
       this.drawNetScoredDots(elapsedSec, view)
     }
@@ -1791,6 +1825,72 @@ export class PenaltyGameEngine {
     ctx.restore()
 
     ctx.restore()
+  }
+
+  private drawCachedPitch(
+    bleedX: number,
+    stageScale: number,
+    view: CameraView,
+  ): void {
+    if (typeof document === 'undefined' || stageScale <= 0) {
+      this.drawPitch(bleedX, view)
+      return
+    }
+    const stageTotalW = STAGE_W + bleedX * 2
+    const pxW = Math.max(1, Math.round(stageTotalW * stageScale))
+    const pxH = Math.max(1, Math.round(view.stageH * stageScale))
+    const key = `${pxW}x${pxH}|${view.stageH}|${bleedX}`
+    if (!this.pitchCacheCanvas || this.pitchCacheKey !== key) {
+      if (!this.pitchCacheCanvas) {
+        this.pitchCacheCanvas = document.createElement('canvas')
+      }
+      this.pitchCacheCanvas.width = pxW
+      this.pitchCacheCanvas.height = pxH
+      const pCtx = this.pitchCacheCanvas.getContext('2d')
+      if (!pCtx) {
+        this.drawPitch(bleedX, view)
+        return
+      }
+      pCtx.setTransform(stageScale, 0, 0, stageScale, bleedX * stageScale, 0)
+      this.drawPitch(bleedX, view, pCtx, 0)
+      this.pitchCacheKey = key
+    }
+    this.ctx.drawImage(
+      this.pitchCacheCanvas,
+      -bleedX,
+      0,
+      stageTotalW,
+      view.stageH,
+    )
+  }
+
+  private drawCachedRestingNet(stageScale: number, view: CameraView): void {
+    if (typeof document === 'undefined' || stageScale <= 0) {
+      this.drawPerspectiveNetAndGoal(view)
+      return
+    }
+    const padX = 12
+    const stageSpanW = STAGE_W + padX * 2
+    const stageSpanH = Math.ceil(view.goalLineY + 24)
+    const pxW = Math.max(1, Math.round(stageSpanW * stageScale))
+    const pxH = Math.max(1, Math.round(stageSpanH * stageScale))
+    const key = `${pxW}x${pxH}|${view.stageH}|${this.netRows}`
+    if (!this.netCacheCanvas || this.netCacheKey !== key) {
+      if (!this.netCacheCanvas) {
+        this.netCacheCanvas = document.createElement('canvas')
+      }
+      this.netCacheCanvas.width = pxW
+      this.netCacheCanvas.height = pxH
+      const nCtx = this.netCacheCanvas.getContext('2d')
+      if (!nCtx) {
+        this.drawPerspectiveNetAndGoal(view)
+        return
+      }
+      nCtx.setTransform(stageScale, 0, 0, stageScale, padX * stageScale, 0)
+      this.drawPerspectiveNetAndGoal(view, nCtx)
+      this.netCacheKey = key
+    }
+    this.ctx.drawImage(this.netCacheCanvas, -padX, 0, stageSpanW, stageSpanH)
   }
 
   private drawPitch(
