@@ -189,6 +189,10 @@ export class PenaltyGameEngine {
 
   private rafId: number | null = null
   private lastTs = 0
+  private loopWanted = false
+  private loopPaused = false
+  private pauseStartedMs = 0
+  private totalPausedMs = 0
 
   private yourTeam!: TeamStanding
   private rivalTeam!: TeamStanding
@@ -298,7 +302,13 @@ export class PenaltyGameEngine {
     this.audio.playWhistle()
     this.resize()
     this.ensureNetGrid(this.getCameraView())
-    this.startLoop()
+    this.loopWanted = true
+    this.loopPaused = typeof document !== 'undefined' && document.hidden
+    this.totalPausedMs = 0
+    this.pauseStartedMs = this.loopPaused ? performance.now() : 0
+    if (!this.loopPaused) {
+      this.startLoop()
+    }
     this.render(performance.now() / 1000)
   }
 
@@ -333,12 +343,40 @@ export class PenaltyGameEngine {
   }
 
   stop(): void {
+    this.loopWanted = false
+    this.loopPaused = false
+    this.pauseStartedMs = 0
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId)
       this.rafId = null
     }
     this.activePointerId = null
     this.swipePoints = []
+  }
+
+  /** Pauses or resumes the animation loop cleanly when tab visibility changes. */
+  setPaused(paused: boolean): void {
+    if (paused === this.loopPaused) return
+    this.loopPaused = paused
+    if (paused) {
+      this.pauseStartedMs = performance.now()
+      if (this.rafId !== null) {
+        cancelAnimationFrame(this.rafId)
+        this.rafId = null
+      }
+      this.activePointerId = null
+      this.swipePoints = []
+      this.chargeProgress = 0
+      return
+    }
+    if (this.pauseStartedMs > 0) {
+      this.totalPausedMs += performance.now() - this.pauseStartedMs
+      this.pauseStartedMs = 0
+    }
+    if (this.loopWanted) {
+      this.lastTs = performance.now()
+      this.startLoop()
+    }
   }
 
   resize(): void {
@@ -354,13 +392,13 @@ export class PenaltyGameEngine {
   }
 
   private startLoop(): void {
-    if (this.rafId !== null) return
+    if (this.rafId !== null || this.loopPaused) return
     this.lastTs = performance.now()
     const tick = (now: number) => {
       const dt = Math.min((now - this.lastTs) / 1000, 0.05)
       this.lastTs = now
       this.update(dt)
-      this.render(now / 1000)
+      this.render((now - this.totalPausedMs) / 1000)
       this.rafId = requestAnimationFrame(tick)
     }
     this.rafId = requestAnimationFrame(tick)

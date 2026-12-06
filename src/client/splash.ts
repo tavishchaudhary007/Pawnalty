@@ -87,6 +87,8 @@ const AMBIENT_SPARKLES = [
 
 const startTime = performance.now()
 let rafId: number | null = null
+let hiddenStartedMs = 0
+let totalHiddenMs = 0
 
 function updateMuteIcon(): void {
   const muted = audio.isMuted()
@@ -167,11 +169,20 @@ function init(): void {
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
+      if (hiddenStartedMs === 0) hiddenStartedMs = performance.now()
       audio.stopOpeningScreen()
+      stopRenderLoop()
       return
     }
-    if (!bannerShell.classList.contains('hidden') && !audio.isMuted()) {
-      void audio.playOpeningScreen(false, true)
+    if (hiddenStartedMs > 0) {
+      totalHiddenMs += performance.now() - hiddenStartedMs
+      hiddenStartedMs = 0
+    }
+    if (!bannerShell.classList.contains('hidden')) {
+      startRenderLoop()
+      if (!audio.isMuted()) {
+        void audio.playOpeningScreen(false, true)
+      }
     }
   })
 
@@ -215,11 +226,19 @@ function resizeCanvas(): void {
 }
 
 function startRenderLoop(): void {
+  if (rafId !== null || document.hidden) return
   const render = (now: number) => {
-    drawBanner((now - startTime) / 1000)
+    drawBanner((now - startTime - totalHiddenMs) / 1000)
     rafId = requestAnimationFrame(render)
   }
   rafId = requestAnimationFrame(render)
+}
+
+function stopRenderLoop(): void {
+  if (rafId !== null) {
+    cancelAnimationFrame(rafId)
+    rafId = null
+  }
 }
 
 function drawBanner(elapsedSec: number): void {

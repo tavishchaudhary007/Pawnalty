@@ -255,9 +255,12 @@ let activeRivalTeam: TeamStanding = activeMatchPair.teamB
 let liveGoalsRun = 0
 let hasSharedRun = false
 
+let currentScreen: AppScreen = 'menu'
 let menuRafId: number | null = null
 let pickerRafId: number | null = null
 let stadiumBgRafId: number | null = null
+let hiddenStartedMs = 0
+let totalHiddenMs = 0
 
 // Picker state
 let pickerReturnScreen: 'menu' | 'play' = 'menu'
@@ -428,12 +431,26 @@ async function init(): Promise<void> {
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
+      if (hiddenStartedMs === 0) hiddenStartedMs = performance.now()
       audio.stopOpeningScreen()
       audio.stopAmbientCrowd()
+      engine?.setPaused(true)
+      stopMenuHeaderLoop()
+      stopPickerLoop()
       return
+    }
+    if (hiddenStartedMs > 0) {
+      totalHiddenMs += performance.now() - hiddenStartedMs
+      hiddenStartedMs = 0
     }
     if (!audio.isMuted()) {
       audio.unlock()
+    }
+    engine?.setPaused(false)
+    if (currentScreen === 'menu') {
+      startMenuHeaderLoop()
+    } else if (currentScreen === 'picker') {
+      startPickerLoop()
     }
   })
 
@@ -513,6 +530,7 @@ function updatePlayMuteIcon(): void {
 }
 
 function showScreen(screen: AppScreen): void {
+  currentScreen = screen
   screenMenu.classList.toggle('hidden', screen !== 'menu')
   screenPicker.classList.toggle('hidden', screen !== 'picker')
   screenPlay.classList.toggle('hidden', screen !== 'play')
@@ -1210,10 +1228,10 @@ function resizeMenuHeaderCanvas(): void {
 }
 
 function startMenuHeaderLoop(): void {
-  if (menuRafId !== null) return
+  if (menuRafId !== null || document.hidden) return
   resizeMenuHeaderCanvas()
   const render = (now: number) => {
-    drawMenuHeader(now / 1000)
+    drawMenuHeader((now - totalHiddenMs) / 1000)
     menuRafId = requestAnimationFrame(render)
   }
   menuRafId = requestAnimationFrame(render)
@@ -1321,10 +1339,10 @@ function resizePickerCanvas(): void {
 }
 
 function startPickerLoop(): void {
-  if (pickerRafId !== null) return
+  if (pickerRafId !== null || document.hidden) return
   resizePickerCanvas()
   const render = (now: number) => {
-    drawPickerBackground(now / 1000)
+    drawPickerBackground((now - totalHiddenMs) / 1000)
     pickerRafId = requestAnimationFrame(render)
   }
   pickerRafId = requestAnimationFrame(render)
