@@ -10,6 +10,7 @@ import {
   type PickedTeam,
   PRESET_SUGGESTED_SUBREDDITS,
   SUBREDDIT_CACHE_TTL_SEC,
+  sanitizeSubredditIconUrl,
   TEAM_CHANGE_COOLDOWN_MS,
   type TeamConfig,
   type TeamLookupRsp,
@@ -79,7 +80,7 @@ function parseTeamMeta(raw: string | null | undefined): StoredTeamMeta | null {
     if (typeof parsed.name !== 'string' || !parsed.name) return null
     return {
       name: parsed.name,
-      iconUrl: typeof parsed.iconUrl === 'string' ? parsed.iconUrl : null,
+      iconUrl: sanitizeSubredditIconUrl(parsed.iconUrl),
     }
   } catch {
     return null
@@ -115,14 +116,28 @@ export async function dbGetPostTitle(
   return stored?.trim() || 'Pawnalty'
 }
 
+export type CachedSubredditLookupRecord = TeamLookupRsp & {
+  iconFallbackChecked?: boolean
+}
+
 /** Reads a cached subreddit lookup result from Redis (if still valid within 24h TTL). */
 export async function dbGetCachedSubredditLookup(
   slug: string,
-): Promise<TeamLookupRsp | null> {
+): Promise<CachedSubredditLookupRecord | null> {
   const raw = await redis.get(subredditCacheKey(slug))
   if (!raw) return null
   try {
-    return JSON.parse(raw) as TeamLookupRsp
+    const parsed = JSON.parse(raw) as CachedSubredditLookupRecord
+    if (parsed.valid) {
+      return {
+        ...parsed,
+        team: {
+          ...parsed.team,
+          iconUrl: sanitizeSubredditIconUrl(parsed.team.iconUrl),
+        },
+      }
+    }
+    return parsed
   } catch {
     return null
   }
@@ -131,22 +146,45 @@ export async function dbGetCachedSubredditLookup(
 /** Caches a subreddit lookup result in Redis for 24 hours. */
 export async function dbSetCachedSubredditLookup(
   slug: string,
-  result: TeamLookupRsp,
+  result: CachedSubredditLookupRecord,
 ): Promise<void> {
   const key = subredditCacheKey(slug)
+  const stored: CachedSubredditLookupRecord = result.valid
+    ? {
+        ...result,
+        team: {
+          ...result.team,
+          iconUrl: sanitizeSubredditIconUrl(result.team.iconUrl),
+        },
+      }
+    : result
   const tasks: Promise<unknown>[] = [
     redis
-      .set(key, JSON.stringify(result))
+      .set(key, JSON.stringify(stored))
       .then(() => redis.expire(key, SUBREDDIT_CACHE_TTL_SEC)),
   ]
-  if (result.valid) {
+  if (stored.valid) {
     const meta: StoredTeamMeta = {
-      name: result.team.name,
-      iconUrl: result.team.iconUrl,
+      name: stored.team.name,
+      iconUrl: stored.team.iconUrl,
     }
     tasks.push(redis.hSet(TEAM_META_KEY, {[slug]: JSON.stringify(meta)}))
   }
   await Promise.all(tasks)
+}
+
+/** Backfills a resolved icon URL onto an existing user team record without altering cooldowns. */
+export async function dbBackfillUserTeamIcon(
+  userId: string,
+  slug: string,
+  iconUrl: string,
+): Promise<void> {
+  const cleanUrl = sanitizeSubredditIconUrl(iconUrl)
+  if (!cleanUrl) return
+  const existing = await dbGetUserPickedTeam(userId)
+  if (!existing || existing.slug !== slug || existing.iconUrl) return
+  const updated: PickedTeam = {...existing, iconUrl: cleanUrl}
+  await redis.set(userPickedTeamKey(userId), JSON.stringify(updated))
 }
 
 /** Reads a user's saved subreddit team keyed by Reddit user ID. */
@@ -513,7 +551,7 @@ export async function dbGetLeaderboard(
         : (meta?.name ?? presetDefault?.name)
     const iconUrl =
       pickedTeam && pickedTeam.slug === slug
-        ? pickedTeam.iconUrl
+        ? (pickedTeam.iconUrl ?? meta?.iconUrl ?? null)
         : (meta?.iconUrl ?? null)
     const visuals = buildTeamVisuals(slug, displayName, iconUrl)
     return {

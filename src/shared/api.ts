@@ -277,6 +277,19 @@ export function normalizeSubredditInput(raw: string): string | null {
   return cleaned.toLowerCase()
 }
 
+/** Normalizes and validates a Reddit subreddit icon URL (`&amp;` unescape, protocol upgrade). */
+export function sanitizeSubredditIconUrl(
+  raw: string | null | undefined,
+): string | null {
+  if (typeof raw !== 'string') return null
+  let url = raw.trim().replaceAll('&amp;', '&')
+  if (!url) return null
+  if (url.startsWith('//')) {
+    url = `https:${url}`
+  }
+  return /^https?:\/\//i.test(url) ? url : null
+}
+
 /** Formats a bare subreddit name into `r/Name` display form. */
 export function formatSubredditDisplay(nameWithoutPrefix: string): string {
   const clean = nameWithoutPrefix
@@ -311,7 +324,7 @@ export function buildTeamVisuals(
     accent: pal.accent,
     breed,
     crestStyle,
-    iconUrl,
+    iconUrl: sanitizeSubredditIconUrl(iconUrl),
   }
 }
 

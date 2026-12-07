@@ -40,6 +40,7 @@ type MockSubredditRecord = {
   isNsfw?: boolean
   isQuarantined?: boolean
   icon?: string
+  communityIcon?: string
 }
 
 const mockSubreddits = new Map<string, MockSubredditRecord>()
@@ -71,6 +72,7 @@ const origRedis = {
 const origSubmitComment = reddit.submitComment.bind(reddit)
 const origSubmitCustomPost = reddit.submitCustomPost.bind(reddit)
 const origGetSubredditInfoByName = reddit.getSubredditInfoByName.bind(reddit)
+const origGetSubredditByName = reddit.getSubredditByName.bind(reddit)
 const origGetSubredditStyles = reddit.getSubredditStyles.bind(reddit)
 const origSetUserFlair = reddit.setUserFlair.bind(reddit)
 
@@ -220,6 +222,15 @@ before(async () => {
     return {icon: rec.icon}
   }) as typeof reddit.getSubredditStyles
 
+  reddit.getSubredditByName = (async (name: string) => {
+    const rec = mockSubreddits.get(name.toLowerCase())
+    return {
+      settings: {
+        communityIcon: rec?.communityIcon,
+      },
+    } as unknown as Awaited<ReturnType<typeof reddit.getSubredditByName>>
+  }) as typeof reddit.getSubredditByName
+
   reddit.setUserFlair = (async opts => {
     if (flairError) throw flairError
     flairCalls.push({
@@ -244,6 +255,7 @@ after(async () => {
   reddit.submitComment = origSubmitComment
   reddit.submitCustomPost = origSubmitCustomPost
   reddit.getSubredditInfoByName = origGetSubredditInfoByName
+  reddit.getSubredditByName = origGetSubredditByName
   reddit.getSubredditStyles = origGetSubredditStyles
   reddit.setUserFlair = origSetUserFlair
   if (!server.listening) return
@@ -387,6 +399,27 @@ test('subreddit lookup normalizes input, caches for 24h, and rejects ineligible 
     if (!badBody.valid) {
       assert.equal(badBody.reason, "Can't use that one")
     }
+  }
+
+  // Fallback to communityIcon and unescape &amp; signed query strings when styles.icon is missing.
+  mockSubreddits.set('marvelstudios', {
+    id: 't5_2uii8',
+    name: 'marvelstudios',
+    type: 'public',
+    communityIcon:
+      'https://styles.redditmedia.com/t5_2uii8/styles/communityIcon_test.png?width=256&amp;s=abc123',
+  })
+  const fallbackRsp = await fetch(
+    `${serverURL}/${Endpoint.LookupTeam}?name=marvelstudios`,
+  )
+  assert.equal(fallbackRsp.status, 200)
+  const fallbackBody = (await fallbackRsp.json()) as TeamLookupRsp
+  assert.equal(fallbackBody.valid, true)
+  if (fallbackBody.valid) {
+    assert.equal(
+      fallbackBody.team.iconUrl,
+      'https://styles.redditmedia.com/t5_2uii8/styles/communityIcon_test.png?width=256&s=abc123',
+    )
   }
 })
 

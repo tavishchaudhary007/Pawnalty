@@ -1,4 +1,4 @@
-import type {TeamConfig} from '../../shared/api.ts'
+import {sanitizeSubredditIconUrl, type TeamConfig} from '../../shared/api.ts'
 
 export const OUTLINE_NAVY = '#1a2a6b'
 
@@ -21,8 +21,8 @@ const logoImageCache = new Map<string, CachedLogoEntry>()
  * rendering on the goal net can draw the exact team logo synchronously.
  */
 export function preloadTeamLogo(iconUrl: string | null | undefined): void {
-  const url = iconUrl?.trim()
-  if (!url || !/^https?:\/\//i.test(url)) return
+  const url = sanitizeSubredditIconUrl(iconUrl)
+  if (!url) return
   if (typeof Image === 'undefined') return
   if (logoImageCache.has(url)) return
 
@@ -47,8 +47,8 @@ export function preloadTeamLogo(iconUrl: string | null | undefined): void {
 function getReadyLogoImage(
   iconUrl: string | null | undefined,
 ): HTMLImageElement | null {
-  const url = iconUrl?.trim()
-  if (!url || !/^https?:\/\//i.test(url)) return null
+  const url = sanitizeSubredditIconUrl(iconUrl)
+  if (!url) return null
   preloadTeamLogo(url)
   const cached = logoImageCache.get(url)
   if (cached?.status === 'ready' && cached.img.naturalWidth > 0) {
@@ -259,8 +259,8 @@ export function createTeamBadgeElement(
   team: CrestInput & {iconUrl?: string | null},
   sizePx = 42,
 ): HTMLElement {
-  const url = team.iconUrl?.trim()
-  if (url && /^https?:\/\//i.test(url)) {
+  const url = sanitizeSubredditIconUrl(team.iconUrl)
+  if (url) {
     const wrap = document.createElement('span')
     wrap.className = 'team-icon-wrap'
     wrap.style.width = `${sizePx}px`

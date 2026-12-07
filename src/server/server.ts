@@ -26,10 +26,12 @@ import {
   type ShareScoreRsp,
   type SubmitScoreReq,
   type SubmitScoreRsp,
+  sanitizeSubredditIconUrl,
   type TeamLookupRsp,
   type TeamSuggestionsRsp,
 } from '../shared/api.ts'
 import {
+  dbBackfillUserTeamIcon,
   dbGetCachedSubredditLookup,
   dbGetLeaderboard,
   dbGetPostTitle,
@@ -203,7 +205,13 @@ async function lookupAndCacheSubreddit(
 
   const cached = await dbGetCachedSubredditLookup(slug)
   if (cached) {
-    return cached
+    if (
+      !cached.valid ||
+      cached.team.iconUrl !== null ||
+      cached.iconFallbackChecked
+    ) {
+      return cached.valid ? {valid: true, team: cached.team} : cached
+    }
   }
 
   let info: Awaited<ReturnType<typeof reddit.getSubredditInfoByName>>
@@ -252,11 +260,18 @@ async function lookupAndCacheSubreddit(
   let iconUrl: string | null = null
   try {
     const styles = await reddit.getSubredditStyles(info.id)
-    const candidate = styles.icon?.trim()
-    iconUrl = candidate || null
+    iconUrl = sanitizeSubredditIconUrl(styles.icon)
   } catch {
-    // Subreddit may not define custom styles; fall back to default crest.
     iconUrl = null
+  }
+  if (!iconUrl && typeof reddit.getSubredditByName === 'function') {
+    try {
+      const sub = await reddit.getSubredditByName(slug)
+      iconUrl = sanitizeSubredditIconUrl(sub?.settings?.communityIcon)
+    } catch {
+      // Subreddit may not define custom styles; fall back to default crest.
+      iconUrl = null
+    }
   }
 
   const displayName = formatSubredditDisplay(info.name)
@@ -266,13 +281,16 @@ async function lookupAndCacheSubreddit(
     team: {
       slug,
       name: visuals.name,
-      iconUrl,
+      iconUrl: visuals.iconUrl ?? null,
       color: visuals.color,
       accent: visuals.accent,
       crestStyle: visuals.crestStyle,
     },
   }
-  await dbSetCachedSubredditLookup(slug, result)
+  await dbSetCachedSubredditLookup(slug, {
+    ...result,
+    iconFallbackChecked: true,
+  })
   return result
 }
 
@@ -282,6 +300,27 @@ async function routeInit(): Promise<GameInitRsp> {
     dbGetLeaderboard(t3, context.userId, context.username, context.postData),
     dbGetPostTitle(t3, context.postData),
   ])
+  const picked = leaderboard.user.pickedTeam
+  if (context.userId && picked && !picked.iconUrl) {
+    try {
+      const refreshed = await lookupAndCacheSubreddit(picked.slug)
+      if (refreshed.valid && refreshed.team.iconUrl) {
+        picked.iconUrl = refreshed.team.iconUrl
+        for (const team of leaderboard.teams) {
+          if (team.id === picked.slug) {
+            team.iconUrl = refreshed.team.iconUrl
+          }
+        }
+        await dbBackfillUserTeamIcon(
+          context.userId,
+          picked.slug,
+          refreshed.team.iconUrl,
+        )
+      }
+    } catch {
+      // Keep init non-blocking if Reddit icon refresh is unavailable.
+    }
+  }
   return {...leaderboard, postTitle}
 }
 
