@@ -100,8 +100,9 @@ export function fetchLeaderboard(): Promise<LeaderboardRsp> {
 export function fetchShareScore(
   team: string,
   streak: number,
+  comment?: string,
 ): Promise<ShareScoreRsp> {
-  const req: ShareScoreReq = {team, streak}
+  const req: ShareScoreReq = comment ? {team, streak, comment} : {team, streak}
   return requestJson<ShareScoreRsp>(`/${Endpoint.Share}`, {
     method: 'POST',
     body: JSON.stringify(req),

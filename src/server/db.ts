@@ -1,5 +1,5 @@
 import {redis} from '@devvit/web/server'
-import type {JsonObject, T3} from '@devvit/web/shared'
+import type {JsonObject, T1, T3} from '@devvit/web/shared'
 import {
   buildTeamVisuals,
   DAILY_TOP_PLAYERS_LIMIT,
@@ -55,7 +55,16 @@ function dailyBestKey(t3: T3, dayKey = utcDayKey()): string {
   return `post:${t3}:daily_best:${dayKey}`
 }
 
+function dailyDatesKey(t3: T3): string {
+  return `post:${t3}:daily_dates`
+}
+
+function pinnedCommentKey(t3: T3): string {
+  return `post:${t3}:pinned_comment`
+}
+
 const DAILY_BEST_TTL_SEC = 48 * 60 * 60
+const USER_DATA_RETENTION_TTL_SEC = 30 * 24 * 60 * 60
 
 function userPickedTeamKey(userId: string): string {
   return `user:${userId}:team`
@@ -85,6 +94,61 @@ function parseTeamMeta(raw: string | null | undefined): StoredTeamMeta | null {
   } catch {
     return null
   }
+}
+
+/** Gets the single pinned score-sharing prompt comment ID for a post, if any. */
+export async function dbGetPinnedCommentId(t3: T3): Promise<T1 | null> {
+  const id = await redis.get(pinnedCommentKey(t3))
+  const trimmed = id?.trim()
+  return trimmed?.startsWith('t1_') ? (trimmed as T1) : null
+}
+
+/** Saves the single pinned score-sharing prompt comment ID for a post. */
+export async function dbSetPinnedCommentId(
+  t3: T3,
+  commentId: string,
+): Promise<void> {
+  await redis.set(pinnedCommentKey(t3), commentId)
+}
+
+/** Clears the stored pinned comment ID for a post (e.g. after moderator deletion). */
+export async function dbClearPinnedCommentId(t3: T3): Promise<void> {
+  await redis.del(pinnedCommentKey(t3))
+}
+
+/** Handles Reddit comment deletion trigger by clearing stale pinned-comment references. */
+export async function dbHandleCommentDeleted(
+  t3: T3,
+  commentId: string,
+): Promise<void> {
+  if (!commentId) return
+  const existing = await dbGetPinnedCommentId(t3)
+  if (existing && existing === commentId) {
+    await dbClearPinnedCommentId(t3)
+  }
+}
+
+/** Cleans up all post-scoped keys when a Reddit post is deleted. */
+export async function dbDeletePostData(t3: T3): Promise<void> {
+  const recordedDates = await redis.hGetAll(dailyDatesKey(t3))
+  const dayKeys = new Set<string>([
+    utcDayKey(),
+    utcDayKey(Date.now() - 86_400_000),
+    ...Object.keys(recordedDates),
+  ])
+  const keysToDelete = [
+    teamsConfigKey(t3),
+    postTitleKey(t3),
+    teamTotalsKey(t3),
+    userTotalsKey(t3),
+    userTeamsKey(t3),
+    playerBestKey(t3),
+    playerTotalGoalsKey(t3),
+    pinnedCommentKey(t3),
+    dailyDatesKey(t3),
+    ...[...dayKeys].map(day => dailyBestKey(t3, day)),
+  ]
+  await redis.del(...keysToDelete)
 }
 
 /** Saves post creator metadata (teams & title) in Redis. */
@@ -185,6 +249,7 @@ export async function dbBackfillUserTeamIcon(
   if (!existing || existing.slug !== slug || existing.iconUrl) return
   const updated: PickedTeam = {...existing, iconUrl: cleanUrl}
   await redis.set(userPickedTeamKey(userId), JSON.stringify(updated))
+  await redis.expire(userPickedTeamKey(userId), USER_DATA_RETENTION_TTL_SEC)
 }
 
 /** Reads a user's saved subreddit team keyed by Reddit user ID. */
@@ -257,9 +322,15 @@ export async function dbSetUserPickedTeam(
   }
 
   const tasks: Promise<unknown>[] = [
-    redis.set(userPickedTeamKey(userId), JSON.stringify(pickedTeam)),
+    redis
+      .set(userPickedTeamKey(userId), JSON.stringify(pickedTeam))
+      .then(() =>
+        redis.expire(userPickedTeamKey(userId), USER_DATA_RETENTION_TTL_SEC),
+      ),
     redis.hSet(TEAM_META_KEY, {[pickedTeam.slug]: JSON.stringify(meta)}),
-    redis.hSet(userTeamsKey(t3), {[username]: pickedTeam.slug}),
+    redis
+      .hSet(userTeamsKey(t3), {[username]: pickedTeam.slug})
+      .then(() => redis.expire(userTeamsKey(t3), USER_DATA_RETENTION_TTL_SEC)),
   ]
 
   if (existing && existing.slug !== teamData.slug) {
@@ -386,7 +457,8 @@ export async function dbRecordScore(
   isNewBest: boolean
   teamTotal: number
 }> {
-  const todayKey = dailyBestKey(t3)
+  const dayKey = utcDayKey()
+  const todayKey = dailyBestKey(t3, dayKey)
   const [teamTotal, userTotalGoals, prevBest, prevDailyBest] =
     await Promise.all([
       redis.hIncrBy(teamTotalsKey(t3), teamId, streak),
@@ -394,6 +466,7 @@ export async function dbRecordScore(
       redis.zScore(playerBestKey(t3), username),
       redis.zScore(todayKey, username),
       redis.hSet(userTeamsKey(t3), {[username]: teamId}),
+      redis.hSet(dailyDatesKey(t3), {[dayKey]: '1'}),
     ])
 
   const isNewBest = prevBest === undefined || streak > prevBest
@@ -401,14 +474,29 @@ export async function dbRecordScore(
   const isNewDailyBest = prevDailyBest === undefined || streak > prevDailyBest
 
   const zsetWrites: Promise<unknown>[] = [
-    redis.zAdd(playerTotalGoalsKey(t3), {
-      member: username,
-      score: userTotalGoals,
-    }),
+    redis
+      .zAdd(playerTotalGoalsKey(t3), {
+        member: username,
+        score: userTotalGoals,
+      })
+      .then(() =>
+        redis.expire(playerTotalGoalsKey(t3), USER_DATA_RETENTION_TTL_SEC),
+      ),
+    redis.expire(userTotalsKey(t3), USER_DATA_RETENTION_TTL_SEC),
+    redis.expire(userTeamsKey(t3), USER_DATA_RETENTION_TTL_SEC),
+    redis.expire(dailyDatesKey(t3), DAILY_BEST_TTL_SEC),
   ]
   if (isNewBest) {
     zsetWrites.push(
-      redis.zAdd(playerBestKey(t3), {member: username, score: streak}),
+      redis
+        .zAdd(playerBestKey(t3), {member: username, score: streak})
+        .then(() =>
+          redis.expire(playerBestKey(t3), USER_DATA_RETENTION_TTL_SEC),
+        ),
+    )
+  } else {
+    zsetWrites.push(
+      redis.expire(playerBestKey(t3), USER_DATA_RETENTION_TTL_SEC),
     )
   }
   if (isNewDailyBest) {

@@ -35,7 +35,9 @@
     "createMatchForm": "/internal/on/form/create-match"
   },
   "triggers": {
-    "onAppInstall": "/internal/on/app/install"
+    "onAppInstall": "/internal/on/app/install",
+    "onPostDelete": "/internal/on/post/delete",
+    "onCommentDelete": "/internal/on/comment/delete"
   },
   "scripts": {
     "dev": "node scripts/watch.mjs",

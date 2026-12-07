@@ -2,7 +2,11 @@ import {once} from 'node:events'
 import type {IncomingMessage, ServerResponse} from 'node:http'
 import {context, reddit} from '@devvit/web/server'
 import type {
+  OnCommentDeleteRequest,
+  OnPostDeleteRequest,
   PartialJsonValue,
+  T1,
+  T3,
   TriggerResponse,
   UiResponse,
 } from '@devvit/web/shared'
@@ -26,21 +30,27 @@ import {
   type ShareScoreRsp,
   type SubmitScoreReq,
   type SubmitScoreRsp,
+  sanitizeShareNote,
   sanitizeSubredditIconUrl,
   type TeamLookupRsp,
   type TeamSuggestionsRsp,
 } from '../shared/api.ts'
 import {
   dbBackfillUserTeamIcon,
+  dbClearPinnedCommentId,
+  dbDeletePostData,
   dbGetCachedSubredditLookup,
   dbGetLeaderboard,
+  dbGetPinnedCommentId,
   dbGetPostTitle,
   dbGetTeamSuggestions,
   dbGetUserPickedTeam,
+  dbHandleCommentDeleted,
   dbRecordScore,
   dbResolveTeam,
   dbSavePostMeta,
   dbSetCachedSubredditLookup,
+  dbSetPinnedCommentId,
   dbSetUserPickedTeam,
 } from './db.ts'
 
@@ -71,6 +81,49 @@ class HttpError extends Error {
 
 const INELIGIBLE_SUBREDDIT_RE =
   /not found|404|403|forbidden|private|banned|quarantined|invalid subreddit|does not exist|suspended|no subreddit|permission|not_found|permission_denied|invalid_argument/i
+const PINNED_MISSING_RE = /not found|deleted|removed|404|does not exist/i
+const PINNED_SCORE_THREAD_PROMPT =
+  '⚽ Played Pawnalty? Drop your streak score in the replies below!'
+const pinnedCommentInflight = new Map<T3, Promise<T1>>()
+
+function isValidPostId(value: unknown): value is T3 {
+  return typeof value === 'string' && value.startsWith('t3_')
+}
+
+async function ensurePinnedScoreComment(t3: T3): Promise<T1> {
+  const existing = await dbGetPinnedCommentId(t3)
+  if (existing) return existing
+
+  const inflight = pinnedCommentInflight.get(t3)
+  if (inflight !== undefined) return inflight
+
+  const task = (async () => {
+    const doubleChecked = await dbGetPinnedCommentId(t3)
+    if (doubleChecked) return doubleChecked
+
+    const promptComment = await reddit.submitComment({
+      id: t3,
+      text: PINNED_SCORE_THREAD_PROMPT,
+      runAs: 'APP',
+    })
+    if (typeof promptComment.distinguish === 'function') {
+      try {
+        await promptComment.distinguish(true)
+      } catch {
+        // Non-mod preview/test installs may not support distinguishing comments.
+      }
+    }
+    await dbSetPinnedCommentId(t3, promptComment.id)
+    return promptComment.id
+  })()
+
+  pinnedCommentInflight.set(t3, task)
+  try {
+    return await task
+  } finally {
+    pinnedCommentInflight.delete(t3)
+  }
+}
 
 /** Main HTTP request handler registered with Devvit's `createServer`. */
 export async function onReq(
@@ -137,6 +190,12 @@ async function route(
         break
       case Endpoint.OnAppInstall:
         rsp = await routeAppInstall()
+        break
+      case Endpoint.OnPostDelete:
+        rsp = await routePostDelete(reqMsg)
+        break
+      case Endpoint.OnCommentDelete:
+        rsp = await routeCommentDelete(reqMsg)
         break
       case Endpoint.OnMenuNewPost:
         rsp = routeMenuNewPost()
@@ -479,14 +538,42 @@ async function routeShare(reqMsg: IncomingMessage): Promise<ShareScoreRsp> {
     throw new HttpError(400, 'Pick your subreddit team before sharing')
   }
 
-  const text = formatShareComment(body.streak, teamName)
-  const comment = await reddit.submitComment({
-    id: t3,
-    text,
-    runAs: 'USER',
-  })
+  const note = sanitizeShareNote(body.comment)
+  const text = formatShareComment(body.streak, teamName, note)
 
-  return {commentId: comment.id, text}
+  // Per Reddit Developer Rules: custom commentary may be posted top-level on t3,
+  // whereas generic score-only comments must reply to a single pinned comment.
+  if (note) {
+    const comment = await reddit.submitComment({
+      id: t3,
+      text,
+      runAs: 'USER',
+    })
+    return {commentId: comment.id, text, replyTarget: 'post'}
+  }
+
+  let pinnedCommentId = await ensurePinnedScoreComment(t3)
+  try {
+    const comment = await reddit.submitComment({
+      id: pinnedCommentId,
+      text,
+      runAs: 'USER',
+    })
+    return {commentId: comment.id, text, replyTarget: 'pinned'}
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (!PINNED_MISSING_RE.test(msg)) {
+      throw err
+    }
+    await dbClearPinnedCommentId(t3)
+    pinnedCommentId = await ensurePinnedScoreComment(t3)
+    const comment = await reddit.submitComment({
+      id: pinnedCommentId,
+      text,
+      runAs: 'USER',
+    })
+    return {commentId: comment.id, text, replyTarget: 'pinned'}
+  }
 }
 
 async function routeAppInstall(): Promise<TriggerResponse> {
@@ -497,6 +584,31 @@ async function routeAppInstall(): Promise<TriggerResponse> {
     postData: {postTitle: 'Pawnalty'},
   })
   await dbSavePostMeta(post.id, teams, 'Pawnalty')
+  await ensurePinnedScoreComment(post.id).catch(() => null)
+  return {}
+}
+
+async function routePostDelete(
+  reqMsg: IncomingMessage,
+): Promise<TriggerResponse> {
+  const payload = await readJson<Partial<OnPostDeleteRequest>>(reqMsg)
+  if (isValidPostId(payload.postId)) {
+    await dbDeletePostData(payload.postId)
+  }
+  return {}
+}
+
+async function routeCommentDelete(
+  reqMsg: IncomingMessage,
+): Promise<TriggerResponse> {
+  const payload = await readJson<Partial<OnCommentDeleteRequest>>(reqMsg)
+  if (
+    isValidPostId(payload.postId) &&
+    typeof payload.commentId === 'string' &&
+    payload.commentId
+  ) {
+    await dbHandleCommentDeleted(payload.postId, payload.commentId)
+  }
   return {}
 }
 
@@ -535,6 +647,7 @@ async function routeFormCreateMatch(
     postData: {postTitle: title},
   })
   await dbSavePostMeta(post.id, [...DEFAULT_TEAMS], title)
+  await ensurePinnedScoreComment(post.id).catch(() => null)
 
   return {
     showToast: {text: 'Pawnalty match post created!', appearance: 'success'},

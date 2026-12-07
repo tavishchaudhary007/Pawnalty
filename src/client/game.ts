@@ -8,11 +8,13 @@ import {
 import {
   buildTeamVisuals,
   formatFullGoals,
+  formatShareComment,
   formatShortGoals,
   type GameInitRsp,
   type LeaderboardEntry,
   normalizeSubredditInput,
   type PickedTeam,
+  sanitizeShareNote,
   type TeamLookupRsp,
   type TeamStanding,
   type TeamSuggestion,
@@ -227,6 +229,33 @@ const goViewStandingsBtn = document.getElementById(
 const goStatusMsgEl = document.getElementById(
   'go-status-msg',
 ) as HTMLParagraphElement
+const shareConfirmModal = document.getElementById(
+  'share-confirm-modal',
+) as HTMLElement
+const shareModalCloseBtn = document.getElementById(
+  'share-modal-close-btn',
+) as HTMLButtonElement
+const shareAccountLine = document.getElementById(
+  'share-account-line',
+) as HTMLParagraphElement
+const shareNoteInput = document.getElementById(
+  'share-note-input',
+) as HTMLInputElement
+const shareTargetPill = document.getElementById(
+  'share-target-pill',
+) as HTMLSpanElement
+const sharePreviewText = document.getElementById(
+  'share-preview-text',
+) as HTMLParagraphElement
+const shareModalError = document.getElementById(
+  'share-modal-error',
+) as HTMLParagraphElement
+const shareCancelBtn = document.getElementById(
+  'share-cancel-btn',
+) as HTMLButtonElement
+const shareConfirmBtn = document.getElementById(
+  'share-confirm-btn',
+) as HTMLButtonElement
 
 const audio = new SoundEffects()
 let engine: PenaltyGameEngine | null = null
@@ -258,6 +287,7 @@ let activeYourTeam: TeamStanding = guestFallbackTeam
 let activeRivalTeam: TeamStanding = activeMatchPair.teamB
 let liveGoalsRun = 0
 let hasSharedRun = false
+let isSubmittingShare = false
 
 let currentScreen: AppScreen = 'menu'
 let menuRafId: number | null = null
@@ -443,8 +473,29 @@ async function init(): Promise<void> {
     renderMenu()
   })
 
-  goShareBtn.addEventListener('click', ev => {
-    void handleShareClick(ev)
+  goShareBtn.addEventListener('click', () => {
+    openShareConfirmModal()
+  })
+
+  shareModalCloseBtn.addEventListener('click', closeShareConfirmModal)
+  shareCancelBtn.addEventListener('click', closeShareConfirmModal)
+  shareConfirmModal.addEventListener('click', ev => {
+    if (ev.target === shareConfirmModal && !isSubmittingShare) {
+      closeShareConfirmModal()
+    }
+  })
+  shareNoteInput.addEventListener('input', refreshSharePreview)
+  shareConfirmBtn.addEventListener('click', ev => {
+    void handleShareConfirmClick(ev)
+  })
+  window.addEventListener('keydown', ev => {
+    if (
+      ev.key === 'Escape' &&
+      !shareConfirmModal.classList.contains('hidden') &&
+      !isSubmittingShare
+    ) {
+      closeShareConfirmModal()
+    }
   })
 
   showScreen('menu')
@@ -1285,29 +1336,78 @@ async function handleRoundEnd(streak: number): Promise<void> {
   }
 }
 
-async function handleShareClick(ev: MouseEvent): Promise<void> {
-  if (liveGoalsRun <= 0 || hasSharedRun) return
-  goShareBtn.disabled = true
-  goStatusMsgEl.textContent = 'Posting comment...'
+function refreshSharePreview(): void {
+  const note = sanitizeShareNote(shareNoteInput.value)
+  shareTargetPill.textContent = note
+    ? 'Top-level comment on post'
+    : 'Reply to pinned thread'
+  sharePreviewText.textContent = formatShareComment(
+    liveGoalsRun,
+    activeYourTeam.name,
+    note,
+  )
+}
+
+function closeShareConfirmModal(): void {
+  shareConfirmModal.classList.add('hidden')
+  shareModalError.classList.add('hidden')
+  shareModalError.textContent = ''
+}
+
+function openShareConfirmModal(): void {
+  if (liveGoalsRun <= 0 || hasSharedRun || username === null) return
+  shareAccountLine.textContent = `Posting publicly as u/${username}`
+  shareNoteInput.value = ''
+  shareModalError.classList.add('hidden')
+  shareModalError.textContent = ''
+  shareConfirmBtn.disabled = false
+  shareConfirmBtn.textContent = 'Post Comment'
+  refreshSharePreview()
+  shareConfirmModal.classList.remove('hidden')
+}
+
+async function handleShareConfirmClick(ev: MouseEvent): Promise<void> {
+  if (liveGoalsRun <= 0 || hasSharedRun || isSubmittingShare) return
+  isSubmittingShare = true
+  shareConfirmBtn.disabled = true
+  shareConfirmBtn.textContent = 'Posting...'
+  shareModalError.classList.add('hidden')
+  shareModalError.textContent = ''
 
   try {
     const allowed = await canRunAsUser(ev)
     if (!allowed) {
-      goShareBtn.disabled = false
-      goStatusMsgEl.textContent =
-        'Allow comment permission to share your score.'
+      const msg = 'Allow comment permission to share your score.'
+      shareModalError.textContent = msg
+      shareModalError.classList.remove('hidden')
+      shareConfirmBtn.disabled = false
+      shareConfirmBtn.textContent = 'Post Comment'
       return
     }
 
-    const rsp = await fetchShareScore(activeYourTeam.id, liveGoalsRun)
+    const note = sanitizeShareNote(shareNoteInput.value)
+    const rsp = await fetchShareScore(
+      activeYourTeam.id,
+      liveGoalsRun,
+      note || undefined,
+    )
     hasSharedRun = true
-    goStatusMsgEl.textContent = `Posted: "${rsp.text}"`
+    goShareBtn.disabled = true
+    closeShareConfirmModal()
+    goStatusMsgEl.textContent =
+      rsp.replyTarget === 'pinned'
+        ? `Replied to pinned score thread: "${rsp.text}"`
+        : `Posted comment: "${rsp.text}"`
     showToast({text: 'Score posted to comments!', appearance: 'success'})
   } catch (err) {
-    goShareBtn.disabled = false
     const msg = err instanceof Error ? err.message : 'Failed to post comment'
-    goStatusMsgEl.textContent = msg
+    shareModalError.textContent = msg
+    shareModalError.classList.remove('hidden')
+    shareConfirmBtn.disabled = false
+    shareConfirmBtn.textContent = 'Post Comment'
     showToast(msg)
+  } finally {
+    isSubmittingShare = false
   }
 }
 

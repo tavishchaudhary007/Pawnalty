@@ -7,6 +7,9 @@ export const TOP_PLAYERS_LIMIT = 20
 /** Number of players shown on Today's Top Players side panel. */
 export const DAILY_TOP_PLAYERS_LIMIT = 10
 
+/** Maximum allowed optional commentary length on shared score comments. */
+export const MAX_SHARE_COMMENT_LEN = 180
+
 /** 24-hour cooldown between team changes (in milliseconds). */
 export const TEAM_CHANGE_COOLDOWN_MS = 24 * 60 * 60 * 1000
 
@@ -179,10 +182,12 @@ export type LeaderboardRsp = {
 export type ShareScoreReq = {
   team: string
   streak: number
+  comment?: string
 }
 export type ShareScoreRsp = {
   commentId: string
   text: string
+  replyTarget: 'pinned' | 'post'
 }
 
 /** Form values submitted by a moderator/creator when making a new match post. */
@@ -358,8 +363,33 @@ export function isValidStreak(streak: unknown): streak is number {
   )
 }
 
-/** Formats the Reddit comment posted when clicking Share on Game Over. */
-export function formatShareComment(streak: number, teamName: string): string {
+/** Sanitizes optional player commentary attached to a shared score comment. */
+export function sanitizeShareNote(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
+  let cleaned = ''
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i)
+    if (code < 0x20 || code === 0x7f) {
+      cleaned += ' '
+    } else {
+      cleaned += raw[i]
+    }
+  }
+  const collapsed = cleaned.replace(/\s+/g, ' ').trim()
+  if (collapsed.length <= MAX_SHARE_COMMENT_LEN) return collapsed
+  return collapsed.slice(0, MAX_SHARE_COMMENT_LEN).trimEnd()
+}
+
+/** Formats the Reddit comment posted when sharing a streak score. */
+export function formatShareComment(
+  streak: number,
+  teamName: string,
+  note?: string,
+): string {
+  const cleanNote = sanitizeShareNote(note)
+  if (cleanNote) {
+    return `⚽ ${streak} in a row for ${teamName}!\n\n${cleanNote}`
+  }
   return `⚽ ${streak} in a row for ${teamName}! Can you beat me?`
 }
 
@@ -373,6 +403,8 @@ export const Endpoint = {
   Leaderboard: 'api/leaderboard',
   Share: 'api/share',
   OnAppInstall: 'internal/on/app/install',
+  OnPostDelete: 'internal/on/post/delete',
+  OnCommentDelete: 'internal/on/comment/delete',
   OnMenuNewPost: 'internal/on/menu/new-post',
   OnFormCreateMatch: 'internal/on/form/create-match',
 } as const
@@ -386,6 +418,8 @@ export const EndpointMethod = {
   [Endpoint.Leaderboard]: 'GET',
   [Endpoint.Share]: 'POST',
   [Endpoint.OnAppInstall]: 'POST',
+  [Endpoint.OnPostDelete]: 'POST',
+  [Endpoint.OnCommentDelete]: 'POST',
   [Endpoint.OnMenuNewPost]: 'POST',
   [Endpoint.OnFormCreateMatch]: 'POST',
 } as const satisfies {[endpoint: string]: 'GET' | 'POST'}

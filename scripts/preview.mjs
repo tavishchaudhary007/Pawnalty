@@ -52,6 +52,14 @@ function installLocalMocks() {
     kvStore.set(key, value)
     return 'OK'
   }
+  redis.del = async (...keys) => {
+    for (const key of keys) {
+      kvStore.delete(key)
+      hashStore.delete(key)
+      zsetStore.delete(key)
+    }
+  }
+  redis.expire = async () => {}
   redis.hGet = async (key, field) => hashStore.get(key)?.get(field)
   redis.hMGet = async (key, fields) => {
     const map = hashStore.get(key)
@@ -101,6 +109,7 @@ function installLocalMocks() {
   reddit.submitComment = async opts => ({
     id: `t1_local_${Date.now()}`,
     text: 'text' in opts ? opts.text : '',
+    distinguish: async () => {},
   })
 
   // Seed realistic starter subreddit goals & top streaks for local preview.

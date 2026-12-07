@@ -386,6 +386,71 @@
             <p id="go-status-msg" class="go-status-msg"></p>
           </div>
 
+          <div
+            id="share-confirm-modal"
+            class="share-modal-backdrop hidden"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="share-modal-title"
+          >
+            <div class="share-modal-card">
+              <div class="share-modal-head">
+                <h2 id="share-modal-title" class="share-modal-title">
+                  Share score to Reddit
+                </h2>
+                <button
+                  id="share-modal-close-btn"
+                  type="button"
+                  class="share-modal-close"
+                  aria-label="Close comment preview"
+                >
+                  ✕
+                </button>
+              </div>
+              <p id="share-account-line" class="share-account-line">
+                Posting as your Reddit account
+              </p>
+              <label class="share-note-label" for="share-note-input">
+                Add optional comment (or leave blank to reply on the pinned
+                score thread)
+              </label>
+              <input
+                id="share-note-input"
+                type="text"
+                class="share-note-input"
+                placeholder="Optional: Good game!"
+                maxlength="180"
+                autocomplete="off"
+              >
+              <div class="share-preview-box">
+                <div class="share-preview-meta">
+                  <span class="share-preview-lbl">Comment preview</span>
+                  <span id="share-target-pill" class="share-target-pill"
+                    >Reply to pinned thread</span
+                  >
+                </div>
+                <p id="share-preview-text" class="share-preview-text"></p>
+              </div>
+              <p id="share-modal-error" class="share-modal-error hidden"></p>
+              <div class="share-modal-actions">
+                <button
+                  id="share-cancel-btn"
+                  type="button"
+                  class="share-cancel-btn"
+                >
+                  Cancel
+                </button>
+                <button
+                  id="share-confirm-btn"
+                  type="button"
+                  class="share-confirm-btn"
+                >
+                  Post Comment
+                </button>
+              </div>
+            </div>
+          </div>
+
           <footer class="pitch-bottom-hud">
             <div class="hud-team-side">
               <span id="hud-plus-badge" class="plus-badge hidden">+0</span>

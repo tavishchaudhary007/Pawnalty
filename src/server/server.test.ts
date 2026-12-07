@@ -27,7 +27,14 @@ const kvStore = new Map<string, string>()
 const ttlStore = new Map<string, number>()
 const hashStore = new Map<string, Map<string, string>>()
 const zsetStore = new Map<string, Map<string, number>>()
-const submittedComments: Array<{id: string; text?: string; runAs?: string}> = []
+const submittedComments: Array<{
+  createdId: string
+  id: string
+  text?: string
+  runAs?: string
+  distinguishedSticky?: boolean
+}> = []
+let commentSeq = 0
 const submittedPosts: Array<{
   title: string
   postData?: Record<string, unknown>
@@ -53,6 +60,7 @@ const flairCalls: Array<{
 }> = []
 
 const origRedis = {
+  del: redis.del.bind(redis),
   get: redis.get.bind(redis),
   set: redis.set.bind(redis),
   expire: redis.expire.bind(redis),
@@ -95,6 +103,14 @@ function getOrCreateZset(key: string): Map<string, number> {
 }
 
 before(async () => {
+  redis.del = async (...keys) => {
+    for (const key of keys) {
+      kvStore.delete(key)
+      ttlStore.delete(key)
+      hashStore.delete(key)
+      zsetStore.delete(key)
+    }
+  }
   redis.get = async key => kvStore.get(key)
   redis.set = async (key, value) => {
     kvStore.set(key, value)
@@ -178,14 +194,21 @@ before(async () => {
   }
 
   reddit.submitComment = (async opts => {
-    submittedComments.push({
+    commentSeq += 1
+    const createdId = `t1_mock_${commentSeq}`
+    const record: (typeof submittedComments)[number] = {
+      createdId,
       id: opts.id,
       text: 'text' in opts ? opts.text : undefined,
       runAs: opts.runAs,
-    })
-    return {id: 't1_mock'} as unknown as Awaited<
-      ReturnType<typeof reddit.submitComment>
-    >
+    }
+    submittedComments.push(record)
+    return {
+      id: createdId,
+      distinguish: async (makeSticky?: boolean) => {
+        record.distinguishedSticky = Boolean(makeSticky)
+      },
+    } as unknown as Awaited<ReturnType<typeof reddit.submitComment>>
   }) as typeof reddit.submitComment
 
   reddit.submitCustomPost = (async opts => {
@@ -705,13 +728,14 @@ test('GET /api/leaderboard returns only active teams, 2-part results (max & tota
   assert.equal(soccer?.goals, 144 * 2 + 60)
 })
 
-test('POST /api/share posts formatted challenge comment as USER for picked team', async () => {
+test('POST /api/share replies to one sticky pinned comment for score-only shares and top-level for custom comments', async () => {
   await fetch(`${serverURL}/${Endpoint.PickTeam}`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({subreddit: 'cricket'}),
   })
 
+  // First score-only share creates one pinned prompt comment and replies to it.
   const rsp = await fetch(`${serverURL}/${Endpoint.Share}`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
@@ -719,8 +743,104 @@ test('POST /api/share posts formatted challenge comment as USER for picked team'
   })
   assert.equal(rsp.status, 200)
   const body = (await rsp.json()) as ShareScoreRsp
+  assert.equal(body.replyTarget, 'pinned')
   assert.equal(body.text, '⚽ 14 in a row for r/Cricket! Can you beat me?')
-  assert.equal(submittedComments.length, 1)
-  assert.equal(submittedComments[0]?.runAs, 'USER')
-  assert.equal(submittedComments[0]?.text, body.text)
+  assert.equal(submittedComments.length, 2)
+  assert.equal(submittedComments[0]?.id, 't3_match1')
+  assert.equal(submittedComments[0]?.runAs, 'APP')
+  assert.equal(submittedComments[0]?.distinguishedSticky, true)
+  const pinnedId = submittedComments[0]?.createdId
+  assert.ok(pinnedId)
+  assert.equal(submittedComments[1]?.id, pinnedId)
+  assert.equal(submittedComments[1]?.runAs, 'USER')
+  assert.equal(submittedComments[1]?.text, body.text)
+
+  // Second score-only share reuses the same pinned comment ID without creating another prompt.
+  const second = await fetch(`${serverURL}/${Endpoint.Share}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({team: 'cricket', streak: 19}),
+  })
+  assert.equal(second.status, 200)
+  assert.equal(submittedComments.length, 3)
+  assert.equal(submittedComments[2]?.id, pinnedId)
+  assert.equal(submittedComments[2]?.runAs, 'USER')
+
+  // Custom user commentary posts as a top-level comment on t3 as USER.
+  const custom = await fetch(`${serverURL}/${Endpoint.Share}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      team: 'cricket',
+      streak: 22,
+      comment: 'Unbelievable comeback shot!',
+    }),
+  })
+  assert.equal(custom.status, 200)
+  const customBody = (await custom.json()) as ShareScoreRsp
+  assert.equal(customBody.replyTarget, 'post')
+  assert.equal(
+    customBody.text,
+    '⚽ 22 in a row for r/Cricket!\n\nUnbelievable comeback shot!',
+  )
+  assert.equal(submittedComments[3]?.id, 't3_match1')
+  assert.equal(submittedComments[3]?.runAs, 'USER')
+})
+
+test('deletion triggers clean up stale pinned comments and deleted post data safely', async () => {
+  await fetch(`${serverURL}/${Endpoint.PickTeam}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({subreddit: 'cricket'}),
+  })
+  await fetch(`${serverURL}/${Endpoint.Score}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({team: 'cricket', streak: 7}),
+  })
+  await fetch(`${serverURL}/${Endpoint.Share}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({team: 'cricket', streak: 7}),
+  })
+  const firstPinnedId = submittedComments[0]?.createdId
+  assert.ok(firstPinnedId)
+
+  // Deleting the pinned comment resets cached reference so the next share creates a new pinned comment.
+  const commentDelRsp = await fetch(
+    `${serverURL}/${Endpoint.OnCommentDelete}`,
+    {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        type: 'CommentDelete',
+        postId: 't3_match1',
+        parentId: 't3_match1',
+        commentId: firstPinnedId,
+      }),
+    },
+  )
+  assert.equal(commentDelRsp.status, 200)
+
+  await fetch(`${serverURL}/${Endpoint.Share}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({team: 'cricket', streak: 9}),
+  })
+  const secondPinnedId = submittedComments[2]?.createdId
+  assert.ok(secondPinnedId && secondPinnedId !== firstPinnedId)
+  assert.equal(submittedComments[3]?.id, secondPinnedId)
+
+  // Deleting the post purges post-scoped scores/metadata while keeping global teams intact.
+  const postDelRsp = await fetch(`${serverURL}/${Endpoint.OnPostDelete}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({type: 'PostDelete', postId: 't3_match1'}),
+  })
+  assert.equal(postDelRsp.status, 200)
+  assert.equal(zsetStore.get('post:t3_match1:player_best'), undefined)
+  assert.equal(hashStore.get('post:t3_match1:team_totals'), undefined)
+  assert.equal(kvStore.get('post:t3_match1:pinned_comment'), undefined)
+  assert.ok(kvStore.get('user:t2_alice:team'))
+  assert.equal(ttlStore.get('user:t2_alice:team'), 30 * 24 * 60 * 60)
 })
