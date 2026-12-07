@@ -32,6 +32,7 @@
           <span>Goals</span>
         </div>
         <div id="side-standings-list" class="side-panel-body"></div>
+        <div id="side-league-fixture" class="side-fixture-box"></div>
       </aside>
 
       <div class="stage-frame">
@@ -137,6 +138,24 @@
                 style="margin-top: 10px; margin-bottom: 8px;"
               >
                 <h2 class="section-title">Play a match</h2>
+                <div class="results-mode-switch">
+                  <button
+                    id="mode-classic-btn"
+                    type="button"
+                    class="results-mode-btn is-active"
+                    aria-pressed="true"
+                  >
+                    Classic
+                  </button>
+                  <button
+                    id="mode-league-btn"
+                    type="button"
+                    class="results-mode-btn"
+                    aria-pressed="false"
+                  >
+                    League
+                  </button>
+                </div>
               </div>
 
               <div id="match-cards-list" class="match-list"></div>

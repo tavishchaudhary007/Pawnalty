@@ -13,8 +13,10 @@ import {
   type GameInitRsp,
   type LeaderboardEntry,
   type LeaderboardRsp,
+  type LeagueSnapshot,
   normalizeSubredditInput,
   type PickedTeam,
+  type PlayMode,
   type SubmitScoreRsp,
   sanitizeShareNote,
   type TeamLookupRsp,
@@ -41,10 +43,12 @@ import {
   buildPrimaryMatchPair,
   invalidateRenderCache,
   type MatchPair,
+  renderLeagueMatchCard,
   renderPersonalLeaderboard,
   renderPlayButtonCard,
   renderPlaySkeleton,
   renderRowsSkeleton,
+  renderSideLeagueFixture,
   renderStandingsRows,
 } from './ui/leaderboard.ts'
 
@@ -113,6 +117,12 @@ const resultsModeTotalBtn = document.getElementById(
 const resultsModeMaxBtn = document.getElementById(
   'results-mode-max',
 ) as HTMLButtonElement
+const modeClassicBtn = document.getElementById(
+  'mode-classic-btn',
+) as HTMLButtonElement
+const modeLeagueBtn = document.getElementById(
+  'mode-league-btn',
+) as HTMLButtonElement
 const resultsListHeadingEl = document.getElementById(
   'results-list-heading',
 ) as HTMLHeadingElement
@@ -132,6 +142,9 @@ const resultsMaxListEl = document.getElementById(
 // Desktop side panels (visible at >=900px only)
 const sideStandingsListEl = document.getElementById(
   'side-standings-list',
+) as HTMLDivElement
+const sideLeagueFixtureEl = document.getElementById(
+  'side-league-fixture',
 ) as HTMLDivElement
 const sideDailyListEl = document.getElementById(
   'side-daily-list',
@@ -294,6 +307,11 @@ let hasSubscribedSubreddit = false
 let isSubscribingSubreddit = false
 let initLoaded = false
 let tabRefreshSeq = 0
+let leagueSnapshot: LeagueSnapshot | null = null
+let leagueSnapshotAtMs = 0
+let selectedPlayMode: PlayMode = 'classic'
+let activeRunMode: PlayMode = 'classic'
+let leagueCountdownTimerId: number | null = null
 
 let activeMatchPair: MatchPair = buildPrimaryMatchPair(guestFallbackTeam, [])
 let activeYourTeam: TeamStanding = guestFallbackTeam
@@ -418,6 +436,8 @@ async function init(): Promise<void> {
   tabStandingsBtn.addEventListener('click', () => setMenuTab('standings'))
   resultsModeTotalBtn.addEventListener('click', () => setResultsMode('total'))
   resultsModeMaxBtn.addEventListener('click', () => setResultsMode('max'))
+  modeClassicBtn.addEventListener('click', () => setPlayMode('classic'))
+  modeLeagueBtn.addEventListener('click', () => setPlayMode('league'))
 
   dismissPlayInfoBtn.addEventListener('click', () => {
     playInfoRow.classList.add('hidden')
@@ -569,6 +589,7 @@ async function init(): Promise<void> {
       audio.stopAmbientCrowd()
       engine?.setPaused(true)
       stopMenuHeaderLoop()
+      stopLeagueCountdownTimer()
       return
     }
     if (hiddenStartedMs > 0) {
@@ -583,6 +604,7 @@ async function init(): Promise<void> {
     engine?.setPaused(false)
     if (currentScreen === 'menu') {
       startMenuHeaderLoop()
+      startLeagueCountdownTimer()
     }
   })
 
@@ -594,6 +616,7 @@ async function init(): Promise<void> {
 
   window.addEventListener('beforeunload', () => {
     stopMenuHeaderLoop()
+    stopLeagueCountdownTimer()
     engine?.stop()
     audio.stopOpeningScreen()
     audio.stopAmbientCrowd()
@@ -644,6 +667,7 @@ async function loadInitialData(): Promise<void> {
     postTitle = data.postTitle || 'Pawnalty'
     hostSubredditName = data.subredditName ?? hostSubredditName
     hasSubscribedSubreddit = Boolean(data.subscribedSubreddit)
+    syncLeagueSnapshot(data.league)
 
     syncActiveMatchPair()
     renderMenu()
@@ -678,9 +702,80 @@ function getYourTeamStanding(): TeamStanding {
   return teams.find(t => t.id === 'memes') ?? guestFallbackTeam
 }
 
+function getLeagueElapsedSec(): number {
+  if (!leagueSnapshot || leagueSnapshotAtMs <= 0) return 0
+  return Math.max(0, Math.floor((Date.now() - leagueSnapshotAtMs) / 1000))
+}
+
+function syncLeagueSnapshot(next: LeagueSnapshot | undefined): void {
+  if (!next) return
+  leagueSnapshot = next
+  leagueSnapshotAtMs = Date.now()
+}
+
+function stopLeagueCountdownTimer(): void {
+  if (leagueCountdownTimerId !== null) {
+    window.clearInterval(leagueCountdownTimerId)
+    leagueCountdownTimerId = null
+  }
+}
+
+function startLeagueCountdownTimer(): void {
+  if (leagueCountdownTimerId !== null) return
+  leagueCountdownTimerId = window.setInterval(() => {
+    if (currentScreen !== 'menu' || document.hidden || !initLoaded) return
+    renderPlayModeCard()
+    renderSidePanels()
+  }, 60_000)
+}
+
+function setPlayMode(mode: PlayMode): void {
+  selectedPlayMode = mode
+  const isClassic = mode === 'classic'
+  modeClassicBtn.classList.toggle('is-active', isClassic)
+  modeLeagueBtn.classList.toggle('is-active', !isClassic)
+  modeClassicBtn.setAttribute('aria-pressed', `${isClassic}`)
+  modeLeagueBtn.setAttribute('aria-pressed', `${!isClassic}`)
+  renderMenu()
+}
+
+function renderPlayModeCard(): void {
+  const yourTeam = getYourTeamStanding()
+  if (selectedPlayMode === 'league') {
+    renderLeagueMatchCard(
+      matchCardsList,
+      leagueSnapshot,
+      yourTeam,
+      username !== null,
+      getLeagueElapsedSec(),
+      handleMenuPlayClick,
+    )
+    return
+  }
+  renderPlayButtonCard(
+    matchCardsList,
+    yourTeam,
+    username !== null,
+    handleMenuPlayClick,
+  )
+}
+
 function syncActiveMatchPair(): void {
   const yourTeam = getYourTeamStanding()
   activeMatchPair = buildPrimaryMatchPair(yourTeam, teams)
+  const useLeaguePair =
+    currentScreen === 'play' &&
+    activeRunMode === 'league' &&
+    leagueSnapshot?.fixture !== null &&
+    leagueSnapshot?.fixture !== undefined
+  if (useLeaguePair && leagueSnapshot?.fixture) {
+    const fix = leagueSnapshot.fixture
+    activeYourTeam = {...fix.yourTeam, goals: fix.yourGoals}
+    activeRivalTeam = fix.opponentTeam
+      ? {...fix.opponentTeam, goals: fix.opponentGoals}
+      : {...activeMatchPair.teamB, name: 'Ghost', goals: fix.opponentGoals}
+    return
+  }
   activeYourTeam = activeMatchPair.teamA
   activeRivalTeam = activeMatchPair.teamB
 }
@@ -709,11 +804,14 @@ function showScreen(screen: AppScreen): void {
 
   if (screen === 'menu') {
     startMenuHeaderLoop()
+    startLeagueCountdownTimer()
   } else if (screen === 'picker') {
     stopMenuHeaderLoop()
+    stopLeagueCountdownTimer()
     renderStaticPickerBackdrop()
   } else {
     stopMenuHeaderLoop()
+    stopLeagueCountdownTimer()
   }
 }
 
@@ -761,6 +859,7 @@ async function refreshLeaderboardInBackground(): Promise<void> {
     userTotalGoalsRank = rsp.user.totalGoalsRank
     userDailyBest = rsp.user.dailyBest
     userDailyRank = rsp.user.dailyRank
+    syncLeagueSnapshot(rsp.league)
 
     syncActiveMatchPair()
     renderMenu()
@@ -806,12 +905,7 @@ function renderMenu(): void {
 
   syncActiveMatchPair()
   renderMenuTeamCard()
-  renderPlayButtonCard(
-    matchCardsList,
-    activeYourTeam,
-    username !== null,
-    handleMenuPlayClick,
-  )
+  renderPlayModeCard()
   renderStandingsRows(standingsRowsEl, teams, pickedTeam?.slug ?? null)
   renderPersonalLeaderboard(resultsTotalListEl, totalGoalsPlayers, teams, {
     currentUsername: username,
@@ -834,6 +928,7 @@ function renderSidePanels(): void {
   if (!areSidePanelsVisible()) return
   if (!initLoaded) {
     renderRowsSkeleton(sideStandingsListEl, 5)
+    renderSideLeagueFixture(sideLeagueFixtureEl, false, null, 0)
     renderRowsSkeleton(sideDailyListEl, 5)
     return
   }
@@ -843,6 +938,12 @@ function renderSidePanels(): void {
     teams,
     pickedTeam?.slug ?? null,
     'No teams on the board yet — pick a subreddit!',
+  )
+  renderSideLeagueFixture(
+    sideLeagueFixtureEl,
+    true,
+    leagueSnapshot,
+    getLeagueElapsedSec(),
   )
   renderPersonalLeaderboard(sideDailyListEl, dailyPlayers, teams, {
     currentUsername: username,
@@ -1197,6 +1298,7 @@ async function handleConfirmPickedTeam(): Promise<void> {
     preloadTeamLogo(pickedTeam.iconUrl)
     nextChangeAtMs = rsp.nextChangeAtMs
     teams = rsp.teams
+    syncLeagueSnapshot(rsp.league)
     syncActiveMatchPair()
     renderSidePanels()
 
@@ -1302,6 +1404,7 @@ function startPitchShootout(): void {
   activeRunToken = null
   activeRunTokenPromise =
     username !== null ? requestRunTokenWithRetry(runSeq) : null
+  activeRunMode = selectedPlayMode
   showScreen('play')
   gameoverOverlay.classList.add('hidden')
   newBestPill.classList.add('hidden')
@@ -1387,6 +1490,7 @@ function applyScoreSubmitSuccess(rsp: SubmitScoreRsp): void {
   players = rsp.players
   totalGoalsPlayers = rsp.totalGoalsPlayers
   dailyPlayers = rsp.dailyPlayers
+  syncLeagueSnapshot(rsp.league)
 
   syncActiveMatchPair()
   renderSidePanels()
@@ -1408,6 +1512,7 @@ function applyLeaderboardSync(rsp: LeaderboardRsp): void {
   userTotalGoalsRank = rsp.user.totalGoalsRank
   userDailyBest = rsp.user.dailyBest
   userDailyRank = rsp.user.dailyRank
+  syncLeagueSnapshot(rsp.league)
 
   syncActiveMatchPair()
   renderSidePanels()

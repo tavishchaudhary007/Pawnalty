@@ -3,6 +3,7 @@ import {
   type ErrorRsp,
   type GameInitRsp,
   type LeaderboardRsp,
+  type LeagueRsp,
   type PickTeamReq,
   type PickTeamRsp,
   type ShareScoreReq,
@@ -162,6 +163,10 @@ export function fetchSubmitScore(
 
 export function fetchLeaderboard(): Promise<LeaderboardRsp> {
   return requestJson<LeaderboardRsp>(`/${Endpoint.Leaderboard}`)
+}
+
+export function fetchLeague(): Promise<LeagueRsp> {
+  return requestJson<LeagueRsp>(`/${Endpoint.League}`)
 }
 
 export function fetchShareScore(

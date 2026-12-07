@@ -1,7 +1,10 @@
 import {
   buildTeamVisuals,
   formatFullGoals,
+  LEAGUE_SEASON_DAYS,
   type LeaderboardEntry,
+  type LeagueFixture,
+  type LeagueSnapshot,
   type TeamConfig,
   type TeamStanding,
 } from '../../shared/api.ts'
@@ -80,6 +83,295 @@ export function renderPlayButtonCard(
 
   btn.append(left, playPill)
   container.append(btn)
+  renderCacheKeys.set(container, key)
+}
+
+/** Formats remaining full-time countdown for the League card (`7h left · Day 3 of 7`). */
+export function formatLeagueCountdown(
+  secondsToFullTime: number,
+  dayOfWeek: number,
+): string {
+  const sec = Math.max(0, Math.floor(secondsToFullTime))
+  const hours = Math.floor(sec / 3600)
+  const mins = Math.max(1, Math.floor((sec % 3600) / 60))
+  const timePart = hours >= 1 ? `${hours}h left` : `${mins}m left`
+  return `${timePart} · Day ${dayOfWeek} of ${LEAGUE_SEASON_DAYS}`
+}
+
+function formatFixtureLeadText(fixture: LeagueFixture): string {
+  if (fixture.isGhost) {
+    const target = fixture.ghostTarget ?? fixture.opponentGoals
+    const diff = fixture.yourGoals - target
+    if (diff > 0) {
+      return `Beat yesterday's ${fixture.yourTeam.name}: ${target} (+${diff})`
+    }
+    return `Beat yesterday's ${fixture.yourTeam.name}: ${target}`
+  }
+
+  const oppName = fixture.opponentTeam?.name ?? 'Ghost'
+  const diff = Math.abs(fixture.yourGoals - fixture.opponentGoals)
+  if (diff === 0) {
+    return `All square (${formatFullGoals(fixture.yourGoals)} each)`
+  }
+  const leader =
+    fixture.yourGoals > fixture.opponentGoals ? fixture.yourTeam.name : oppName
+  return `${leader} leads by ${formatFullGoals(diff)} ${diff === 1 ? 'goal' : 'goals'}`
+}
+
+function buildTugOfWarBar(
+  yourGoals: number,
+  oppGoals: number,
+  leftColor: string,
+  rightColor: string,
+): HTMLDivElement {
+  const bar = document.createElement('div')
+  bar.className = 'tug-bar'
+  const total = Math.max(0, yourGoals) + Math.max(0, oppGoals)
+  const rawPct = total === 0 ? 50 : (Math.max(0, yourGoals) / total) * 100
+  const leftPct = Math.max(12, Math.min(88, Math.round(rawPct)))
+
+  const leftSeg = document.createElement('span')
+  leftSeg.className = 'tug-seg'
+  leftSeg.style.width = `${leftPct}%`
+  leftSeg.style.background = leftColor
+
+  const rightSeg = document.createElement('span')
+  rightSeg.className = 'tug-seg'
+  rightSeg.style.width = `${100 - leftPct}%`
+  rightSeg.style.background = rightColor
+
+  bar.append(leftSeg, rightSeg)
+  return bar
+}
+
+/** Renders today's League match card and Play CTA inside `#match-cards-list`. */
+export function renderLeagueMatchCard(
+  container: HTMLElement,
+  snapshot: LeagueSnapshot | null,
+  yourTeam: TeamStanding,
+  isLoggedIn: boolean,
+  elapsedSec: number,
+  onPlay: () => void,
+): void {
+  const fixture = snapshot?.fixture ?? null
+  const remainingSec = snapshot
+    ? Math.max(0, snapshot.secondsToFullTime - elapsedSec)
+    : 0
+  const countdownText = snapshot
+    ? formatLeagueCountdown(remainingSec, snapshot.dayOfWeek)
+    : 'Daily fixture'
+
+  const fixSig = fixture
+    ? `${fixture.dayKey}|${fixture.isGhost ? 1 : 0}|${fixture.yourTeam.id}:${fixture.yourGoals}:${fixture.yourTeam.color}:${fixture.yourTeam.iconUrl ?? ''}|${fixture.opponentTeam?.id ?? 'ghost'}:${fixture.opponentTeam?.name ?? ''}:${fixture.opponentGoals}:${fixture.opponentTeam?.color ?? ''}:${fixture.opponentTeam?.iconUrl ?? ''}`
+    : `none|${yourTeam.id}:${yourTeam.goals}`
+  const key = `league-play|${isLoggedIn ? 1 : 0}|${countdownText}|${fixSig}`
+  if (renderCacheKeys.get(container) === key) return
+
+  container.replaceChildren()
+
+  const card = document.createElement('div')
+  card.className = 'league-match-card'
+
+  const top = document.createElement('div')
+  top.className = 'league-match-top'
+  const titleEl = document.createElement('span')
+  titleEl.className = 'league-match-title'
+  if (fixture) {
+    titleEl.textContent = fixture.isGhost
+      ? `${fixture.yourTeam.name} vs Ghost`
+      : `${fixture.yourTeam.name} vs ${fixture.opponentTeam?.name ?? 'Rival'}`
+  } else {
+    titleEl.textContent = isLoggedIn
+      ? `${yourTeam.name} · Daily League`
+      : 'Pawnalty League'
+  }
+  const cdEl = document.createElement('span')
+  cdEl.className = 'league-countdown'
+  cdEl.textContent = countdownText
+  top.append(titleEl, cdEl)
+  card.append(top)
+
+  if (fixture) {
+    const oppVisual: TeamConfig =
+      fixture.opponentTeam ??
+      ({
+        ...fixture.yourTeam,
+        name: 'Ghost',
+        color: fixture.yourTeam.accent,
+      } satisfies TeamConfig)
+
+    const vsRow = document.createElement('div')
+    vsRow.className = 'league-vs-row'
+
+    const leftSide = document.createElement('div')
+    leftSide.className = 'league-side'
+    leftSide.append(createTeamBadgeElement(fixture.yourTeam, 30))
+    const leftInfo = document.createElement('div')
+    leftInfo.className = 'league-side-info'
+    const leftName = document.createElement('span')
+    leftName.className = 'league-team-label'
+    leftName.textContent = fixture.yourTeam.name
+    const leftScore = document.createElement('span')
+    leftScore.className = 'league-team-score'
+    leftScore.textContent = formatFullGoals(fixture.yourGoals)
+    leftInfo.append(leftName, leftScore)
+    leftSide.append(leftInfo)
+
+    const sep = document.createElement('span')
+    sep.className = 'league-vs-sep'
+    sep.textContent = 'vs'
+
+    const rightSide = document.createElement('div')
+    rightSide.className = 'league-side is-right'
+    const rightInfo = document.createElement('div')
+    rightInfo.className = 'league-side-info'
+    const rightName = document.createElement('span')
+    rightName.className = 'league-team-label'
+    rightName.textContent = fixture.isGhost ? 'Yesterday Ghost' : oppVisual.name
+    const rightScore = document.createElement('span')
+    rightScore.className = 'league-team-score'
+    rightScore.textContent = formatFullGoals(fixture.opponentGoals)
+    rightInfo.append(rightName, rightScore)
+    rightSide.append(rightInfo, createTeamBadgeElement(oppVisual, 30))
+
+    vsRow.append(leftSide, sep, rightSide)
+
+    const tug = buildTugOfWarBar(
+      fixture.yourGoals,
+      fixture.opponentGoals,
+      fixture.yourTeam.color,
+      oppVisual.color,
+    )
+
+    const leadLine = document.createElement('p')
+    leadLine.className = 'league-lead-line'
+    leadLine.textContent = formatFixtureLeadText(fixture)
+
+    card.append(vsRow, tug, leadLine)
+  } else {
+    const emptyLine = document.createElement('p')
+    emptyLine.className = 'league-lead-line'
+    emptyLine.textContent = isLoggedIn
+      ? 'Score goals today to enter your daily fixture!'
+      : 'Log in & pick a subreddit team to enter the daily league.'
+    card.append(emptyLine)
+  }
+
+  const playBtn = document.createElement('button')
+  playBtn.type = 'button'
+  playBtn.className = 'play-solo-btn'
+  playBtn.style.background = (fixture?.yourTeam ?? yourTeam).color
+  playBtn.setAttribute('aria-label', 'Play League shootout')
+  playBtn.addEventListener('click', onPlay)
+
+  const btnLeft = document.createElement('div')
+  btnLeft.className = 'play-solo-left'
+  const crestBox = document.createElement('div')
+  crestBox.className = 'crest-square'
+  crestBox.append(createTeamBadgeElement(fixture?.yourTeam ?? yourTeam, 32))
+  const meta = document.createElement('div')
+  meta.className = 'play-solo-meta'
+  const btnTitle = document.createElement('span')
+  btnTitle.className = 'play-solo-title'
+  btnTitle.textContent = isLoggedIn ? 'Play League Match' : 'Quick shootout'
+  const btnSub = document.createElement('span')
+  btnSub.className = 'play-solo-sub'
+  btnSub.textContent = fixture
+    ? 'Goals count everywhere'
+    : `${formatFullGoals(yourTeam.goals)} lifetime goals`
+  meta.append(btnTitle, btnSub)
+  btnLeft.append(crestBox, meta)
+
+  const pill = document.createElement('span')
+  pill.className = 'play-pill-btn'
+  pill.textContent = 'Play'
+  playBtn.append(btnLeft, pill)
+
+  container.append(card, playBtn)
+  renderCacheKeys.set(container, key)
+}
+
+/** Renders "Today's fixture" inside the desktop left sidebar below standings. */
+export function renderSideLeagueFixture(
+  container: HTMLElement,
+  initLoaded: boolean,
+  snapshot: LeagueSnapshot | null,
+  elapsedSec: number,
+): void {
+  const fixture = snapshot?.fixture ?? null
+  const remainingSec = snapshot
+    ? Math.max(0, snapshot.secondsToFullTime - elapsedSec)
+    : 0
+  const countdownText = snapshot
+    ? formatLeagueCountdown(remainingSec, snapshot.dayOfWeek)
+    : ''
+
+  const key = !initLoaded
+    ? 'side-fix-loading'
+    : fixture
+      ? `side-fix|${countdownText}|${fixture.dayKey}|${fixture.isGhost ? 1 : 0}|${fixture.yourTeam.id}:${fixture.yourGoals}|${fixture.opponentTeam?.id ?? 'ghost'}:${fixture.opponentGoals}`
+      : `side-fix-none|${countdownText}`
+  if (renderCacheKeys.get(container) === key) return
+
+  container.replaceChildren()
+
+  const head = document.createElement('div')
+  head.className = 'side-fixture-heading'
+  const h = document.createElement('h3')
+  h.className = 'side-fixture-title'
+  h.textContent = "Today's fixture"
+  head.append(h)
+  if (countdownText) {
+    const cd = document.createElement('span')
+    cd.className = 'league-countdown'
+    cd.textContent = countdownText
+    head.append(cd)
+  }
+  container.append(head)
+
+  if (!initLoaded) {
+    const skel = document.createElement('div')
+    skel.className = 'skeleton-row skeleton-shimmer'
+    container.append(skel)
+    renderCacheKeys.set(container, key)
+    return
+  }
+
+  if (!fixture) {
+    const empty = document.createElement('p')
+    empty.className = 'side-fixture-empty'
+    empty.textContent = 'Pick a subreddit team to see today’s matchup.'
+    container.append(empty)
+    renderCacheKeys.set(container, key)
+    return
+  }
+
+  const card = document.createElement('div')
+  card.className = 'side-fixture-card'
+
+  const scoresRow = document.createElement('div')
+  scoresRow.className = 'side-fixture-scores'
+  const leftLabel = document.createElement('span')
+  leftLabel.textContent = `${fixture.yourTeam.name} ${formatFullGoals(fixture.yourGoals)}`
+  const oppLabel = document.createElement('span')
+  oppLabel.textContent = fixture.isGhost
+    ? `Ghost ${formatFullGoals(fixture.opponentGoals)}`
+    : `${formatFullGoals(fixture.opponentGoals)} ${fixture.opponentTeam?.name ?? 'Rival'}`
+  scoresRow.append(leftLabel, oppLabel)
+
+  const tug = buildTugOfWarBar(
+    fixture.yourGoals,
+    fixture.opponentGoals,
+    fixture.yourTeam.color,
+    fixture.opponentTeam?.color ?? fixture.yourTeam.accent,
+  )
+
+  const lead = document.createElement('p')
+  lead.className = 'side-fixture-lead'
+  lead.textContent = formatFixtureLeadText(fixture)
+
+  card.append(scoresRow, tug, lead)
+  container.append(card)
   renderCacheKeys.set(container, key)
 }
 
