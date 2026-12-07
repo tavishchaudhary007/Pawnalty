@@ -43,6 +43,7 @@ import {
   buildPrimaryMatchPair,
   invalidateRenderCache,
   type MatchPair,
+  renderHallOfFame,
   renderLeagueMatchCard,
   renderLeagueTableView,
   renderPersonalLeaderboard,
@@ -115,12 +116,16 @@ const standingsViewOverallBtn = document.getElementById(
 const standingsViewLeagueBtn = document.getElementById(
   'standings-view-league-btn',
 ) as HTMLButtonElement
+const standingsViewHofBtn = document.getElementById(
+  'standings-view-hof-btn',
+) as HTMLButtonElement
 const standingsOverallView = document.getElementById(
   'standings-overall-view',
 ) as HTMLDivElement
 const leaguePanelView = document.getElementById(
   'league-panel-view',
 ) as HTMLDivElement
+const hofPanelView = document.getElementById('hof-panel-view') as HTMLDivElement
 const standingsRowsEl = document.getElementById(
   'standings-rows',
 ) as HTMLDivElement
@@ -324,7 +329,7 @@ let leagueSnapshot: LeagueSnapshot | null = null
 let leagueSnapshotAtMs = 0
 let selectedPlayMode: PlayMode = 'classic'
 let activeRunMode: PlayMode = 'classic'
-let selectedStandingsView: 'overall' | 'league' = 'overall'
+let selectedStandingsView: 'overall' | 'league' | 'hof' = 'overall'
 let leagueCountdownTimerId: number | null = null
 
 let activeMatchPair: MatchPair = buildPrimaryMatchPair(guestFallbackTeam, [])
@@ -458,6 +463,7 @@ async function init(): Promise<void> {
   standingsViewLeagueBtn.addEventListener('click', () =>
     setStandingsView('league'),
   )
+  standingsViewHofBtn.addEventListener('click', () => setStandingsView('hof'))
 
   dismissPlayInfoBtn.addEventListener('click', () => {
     playInfoRow.classList.add('hidden')
@@ -759,15 +765,20 @@ function setPlayMode(mode: PlayMode): void {
   renderMenu()
 }
 
-function setStandingsView(view: 'overall' | 'league'): void {
+function setStandingsView(view: 'overall' | 'league' | 'hof'): void {
   selectedStandingsView = view
   const isOverall = view === 'overall'
+  const isLeague = view === 'league'
+  const isHof = view === 'hof'
   standingsViewOverallBtn.classList.toggle('is-active', isOverall)
-  standingsViewLeagueBtn.classList.toggle('is-active', !isOverall)
+  standingsViewLeagueBtn.classList.toggle('is-active', isLeague)
+  standingsViewHofBtn.classList.toggle('is-active', isHof)
   standingsViewOverallBtn.setAttribute('aria-pressed', `${isOverall}`)
-  standingsViewLeagueBtn.setAttribute('aria-pressed', `${!isOverall}`)
+  standingsViewLeagueBtn.setAttribute('aria-pressed', `${isLeague}`)
+  standingsViewHofBtn.setAttribute('aria-pressed', `${isHof}`)
   standingsOverallView.classList.toggle('hidden', !isOverall)
-  leaguePanelView.classList.toggle('hidden', isOverall)
+  leaguePanelView.classList.toggle('hidden', !isLeague)
+  hofPanelView.classList.toggle('hidden', !isHof)
   renderMenu()
 }
 
@@ -945,6 +956,8 @@ function renderMenu(): void {
       leagueSnapshot,
       pickedTeam?.slug ?? null,
     )
+  } else if (selectedStandingsView === 'hof') {
+    renderHallOfFame(hofPanelView, leagueSnapshot, pickedTeam?.slug ?? null)
   }
   renderPersonalLeaderboard(resultsTotalListEl, totalGoalsPlayers, teams, {
     currentUsername: username,

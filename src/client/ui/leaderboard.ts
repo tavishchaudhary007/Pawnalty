@@ -561,6 +561,67 @@ export function renderLeagueTableView(
   renderCacheKeys.set(container, key)
 }
 
+/** Renders the Hall of Fame list of past League season champions. */
+export function renderHallOfFame(
+  container: HTMLElement,
+  snapshot: LeagueSnapshot | null,
+  selectedTeamId: string | null,
+): void {
+  const entries = snapshot?.hallOfFame ?? []
+  if (entries.length === 0) {
+    const emptyKey = 'hof-empty'
+    if (renderCacheKeys.get(container) === emptyKey) return
+    container.replaceChildren()
+    const empty = document.createElement('p')
+    empty.className = 'empty-state'
+    empty.textContent =
+      'No league champions yet — win a 7-day season to enter the Hall of Fame!'
+    container.append(empty)
+    renderCacheKeys.set(container, emptyKey)
+    return
+  }
+
+  const key = `hof|${selectedTeamId ?? ''}|${entries.map(e => `${e.rank}:${e.team.id}:${e.team.iconUrl ?? ''}:${e.titles}`).join(',')}`
+  if (renderCacheKeys.get(container) === key) return
+
+  container.replaceChildren()
+
+  const list = document.createElement('div')
+  list.className = 'hof-list'
+
+  for (const entry of entries) {
+    const row = document.createElement('div')
+    const isYou = entry.team.id === selectedTeamId
+    row.className = `hof-row${isYou ? ' is-you' : ''}`
+
+    const rank = document.createElement('span')
+    rank.className = 'rank-num'
+    rank.textContent = `${entry.rank}`
+
+    const crestBox = document.createElement('div')
+    crestBox.className = 'crest-square is-sm'
+    crestBox.append(createTeamBadgeElement(entry.team, 28))
+
+    const name = document.createElement('span')
+    name.className = 'hof-team-name'
+    name.textContent = entry.team.name
+
+    const titles = document.createElement('span')
+    titles.className = 'hof-titles-badge'
+    titles.append(createGoldTrophySvg(15))
+    const countText = document.createElement('span')
+    countText.textContent =
+      entry.titles === 1 ? '1 title' : `${entry.titles} titles`
+    titles.append(countText)
+
+    row.append(rank, crestBox, name, titles)
+    list.append(row)
+  }
+
+  container.append(list)
+  renderCacheKeys.set(container, key)
+}
+
 /** Renders the Standings tab rows with pale blue rank pill on your team's row. */
 export function renderStandingsRows(
   container: HTMLElement,
