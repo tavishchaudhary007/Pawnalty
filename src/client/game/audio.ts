@@ -1,4 +1,4 @@
-const MUTE_STORAGE_KEY = 'pawnalty-muted'
+export const MUTE_STORAGE_KEY = 'pawnalty-muted'
 const OPENING_PENDING_KEY = 'pawnalty-opening-pending'
 const OPENING_SOUND_URL = 'opening-sound.mp3'
 const CROWD_AMBIENCE_URL = 'crowd-ambience.mp3'
@@ -51,11 +51,20 @@ export class SoundEffects {
       this.stopOpeningScreen()
       this.stopAmbientCrowd()
     }
-    try {
-      window.localStorage.setItem(MUTE_STORAGE_KEY, muted ? '1' : '0')
-    } catch {
-      // Ignore storage errors in restricted webviews.
+    writeSavedMuteState(muted)
+  }
+
+  /** Re-reads saved mute state from localStorage (e.g. after returning from splash/another view). */
+  syncMutedFromStorage(): boolean {
+    const saved = readSavedMuteState()
+    if (saved !== this.muted) {
+      this.muted = saved
+      if (saved) {
+        this.stopOpeningScreen()
+        this.stopAmbientCrowd()
+      }
     }
+    return this.muted
   }
 
   unlock(): void {
@@ -688,10 +697,32 @@ function makeCircularLoopBuffer(
   return out
 }
 
-function readSavedMuteState(): boolean {
+type StorageLike = Pick<Storage, 'getItem' | 'setItem'>
+
+function resolveStorage(storage?: StorageLike | null): StorageLike | null {
+  if (storage !== undefined) return storage
   try {
-    return window.localStorage.getItem(MUTE_STORAGE_KEY) === '1'
+    return typeof window !== 'undefined' ? window.localStorage : null
+  } catch {
+    return null
+  }
+}
+
+export function readSavedMuteState(storage?: StorageLike | null): boolean {
+  try {
+    return resolveStorage(storage)?.getItem(MUTE_STORAGE_KEY) === '1'
   } catch {
     return false
+  }
+}
+
+export function writeSavedMuteState(
+  muted: boolean,
+  storage?: StorageLike | null,
+): void {
+  try {
+    resolveStorage(storage)?.setItem(MUTE_STORAGE_KEY, muted ? '1' : '0')
+  } catch {
+    // Ignore storage errors in restricted webviews.
   }
 }

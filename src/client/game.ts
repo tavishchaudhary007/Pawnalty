@@ -27,7 +27,7 @@ import {
   fetchSubmitScore,
   fetchTeamSuggestions,
 } from './fetch.ts'
-import {SoundEffects} from './game/audio.ts'
+import {MUTE_STORAGE_KEY, SoundEffects} from './game/audio.ts'
 import {createTeamBadgeElement, preloadTeamLogo} from './game/crests.ts'
 import {drawFlatSoccerBall, drawKeeperHeadPeek} from './game/dogs.ts'
 import {PenaltyGameEngine} from './game/engine.ts'
@@ -478,6 +478,8 @@ async function init(): Promise<void> {
       totalHiddenMs += performance.now() - hiddenStartedMs
       hiddenStartedMs = 0
     }
+    audio.syncMutedFromStorage()
+    updatePlayMuteIcon()
     if (!audio.isMuted()) {
       audio.unlock()
     }
@@ -485,6 +487,12 @@ async function init(): Promise<void> {
     if (currentScreen === 'menu') {
       startMenuHeaderLoop()
     }
+  })
+
+  window.addEventListener('storage', ev => {
+    if (ev.key !== MUTE_STORAGE_KEY) return
+    audio.syncMutedFromStorage()
+    updatePlayMuteIcon()
   })
 
   await loadInitialData()
@@ -557,6 +565,8 @@ function setupStaticIcons(): void {
 
 function updatePlayMuteIcon(): void {
   const muted = audio.isMuted()
+  playMuteBtn.setAttribute('aria-pressed', String(muted))
+  playMuteBtn.setAttribute('aria-label', muted ? 'Unmute sound' : 'Mute sound')
   playMuteBtn.innerHTML = muted
     ? `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#1a2a6b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><title>Unmute</title><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="#1a2a6b"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>`
     : `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#1a2a6b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><title>Mute</title><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="#1a2a6b"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`

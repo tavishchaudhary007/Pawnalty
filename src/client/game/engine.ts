@@ -99,6 +99,37 @@ const SCRATCH_GOAL_BTR: ProjectedPoint = {x: 0, y: 0, scale: 0}
 
 const DEFAULT_CAMERA_VIEW = getCameraView(STAGE_H)
 
+export const FIRST_SHOT_HINT_STORAGE_KEY = 'pawnalty-first-shot-done'
+
+type StorageLike = Pick<Storage, 'getItem' | 'setItem'>
+
+function resolveHintStorage(storage?: StorageLike | null): StorageLike | null {
+  if (storage !== undefined) return storage
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null
+  } catch {
+    return null
+  }
+}
+
+export function readFirstShotDone(storage?: StorageLike | null): boolean {
+  try {
+    return (
+      resolveHintStorage(storage)?.getItem(FIRST_SHOT_HINT_STORAGE_KEY) === '1'
+    )
+  } catch {
+    return false
+  }
+}
+
+export function markFirstShotDone(storage?: StorageLike | null): void {
+  try {
+    resolveHintStorage(storage)?.setItem(FIRST_SHOT_HINT_STORAGE_KEY, '1')
+  } catch {
+    // Ignore storage errors in restricted webviews.
+  }
+}
+
 type GamePhase = 'ready' | 'flight' | 'post_shot' | 'game_over'
 
 export type RoundEndReason =
@@ -267,6 +298,8 @@ export class PenaltyGameEngine {
   private pressStartTs = 0
   private chargeProgress = 0
   private swipePoints: SwipePoint[] = []
+  private firstShotHintPending = !readFirstShotDone()
+  private firstShotHintTime = 0
 
   private readonly netCols = 33
   private netRows = 22
@@ -361,6 +394,8 @@ export class PenaltyGameEngine {
     }
     this.netDots.length = 0
     this.milestoneParades.length = 0
+    this.firstShotHintPending = !readFirstShotDone()
+    this.firstShotHintTime = 0
     this.resetNet()
     this.resetForNextKick()
 
@@ -665,6 +700,10 @@ export class PenaltyGameEngine {
   }
 
   private launchShot(aimX: number, power: number, bend: number): void {
+    if (this.firstShotHintPending) {
+      this.firstShotHintPending = false
+      markFirstShotDone()
+    }
     this.callbacks.onShotStart()
     this.phase = 'flight'
     this.phaseTimer = 0
@@ -768,6 +807,9 @@ export class PenaltyGameEngine {
     }
 
     if (this.phase === 'ready') {
+      if (this.firstShotHintPending && this.activePointerId === null) {
+        this.firstShotHintTime += dt
+      }
       if (this.ball.spawnPop < 1) {
         this.ball.spawnPop = Math.min(1, this.ball.spawnPop + dt * 4.5)
       }
@@ -1509,6 +1551,13 @@ export class PenaltyGameEngine {
       this.drawSwipeStreakAndRing(view)
       if (this.keeper.pose !== 'block') {
         this.drawPerspectiveBall(view)
+      }
+      if (
+        this.phase === 'ready' &&
+        this.firstShotHintPending &&
+        this.activePointerId === null
+      ) {
+        this.drawFirstShotGhostHand(view)
       }
     }
 
@@ -2790,6 +2839,88 @@ export class PenaltyGameEngine {
     }
 
     drawFlatSoccerBall(this.ctx, pos.x, pos.y, r, tiltRot, squashX, squashY)
+  }
+
+  private drawFirstShotGhostHand(view: CameraView): void {
+    const {ctx} = this
+    const spot = projectInto(0, 0, 0, view, SCRATCH_PT_A)
+    const ballCy = spot.y - view.ballRadius * 0.45
+    const cycle = (this.firstShotHintTime % 1.55) / 1.55
+    if (cycle >= 0.9) return
+
+    let alpha = 1
+    if (cycle < 0.14) {
+      alpha = cycle / 0.14
+    } else if (cycle > 0.72) {
+      alpha = 1 - (cycle - 0.72) / 0.18
+    }
+    alpha = clamp(alpha, 0, 1)
+    if (alpha <= 0.02) return
+
+    const moveT = cycle <= 0.14 ? 0 : clamp((cycle - 0.14) / 0.58, 0, 1)
+    const easedMove = 1 - (1 - moveT) ** 3
+    const startX = spot.x + 8
+    const startY = ballCy + 8
+    const curY = startY - easedMove * 94
+
+    ctx.save()
+
+    // Soft upward swipe trail showing direction toward the goal.
+    if (moveT > 0.03) {
+      ctx.save()
+      ctx.globalAlpha = alpha * 0.38
+      ctx.strokeStyle = '#ffffff'
+      ctx.lineWidth = 14
+      ctx.lineCap = 'round'
+      ctx.beginPath()
+      ctx.moveTo(startX - 4, startY)
+      ctx.lineTo(startX - 4, curY + 4)
+      ctx.stroke()
+      ctx.restore()
+    }
+
+    // Subtle press ring as the ghost finger initiates the swipe.
+    if (cycle >= 0.06 && cycle < 0.34) {
+      const tapT = (cycle - 0.06) / 0.28
+      ctx.save()
+      ctx.globalAlpha = (1 - tapT) * 0.55
+      ctx.strokeStyle = '#ffffff'
+      ctx.lineWidth = 2.5
+      ctx.beginPath()
+      ctx.arc(startX - 4, startY, 10 + tapT * 14, 0, Math.PI * 2)
+      ctx.stroke()
+      ctx.restore()
+    }
+
+    // Crisp cartoon pointing ghost hand angled slightly like a thumb/finger flick.
+    const pressScale = cycle < 0.14 ? 1.06 - (cycle / 0.14) * 0.08 : 0.98
+    ctx.translate(startX, curY)
+    ctx.rotate(-0.22)
+    ctx.scale(pressScale, pressScale)
+    ctx.globalAlpha = alpha * 0.92
+    ctx.fillStyle = '#ffffff'
+    ctx.strokeStyle = 'rgba(26, 42, 107, 0.78)'
+    ctx.lineWidth = 2.2
+    ctx.lineJoin = 'round'
+    ctx.lineCap = 'round'
+
+    // Index finger + palm/knuckles silhouette.
+    ctx.beginPath()
+    ctx.moveTo(-7, 2)
+    ctx.lineTo(-7, -20)
+    ctx.arc(0, -20, 7, Math.PI, 0, false)
+    ctx.lineTo(7, -4)
+    ctx.quadraticCurveTo(13, -5, 14, 3)
+    ctx.quadraticCurveTo(20, 3, 20, 10)
+    ctx.quadraticCurveTo(20, 24, 9, 28)
+    ctx.lineTo(-8, 28)
+    ctx.quadraticCurveTo(-18, 25, -18, 13)
+    ctx.quadraticCurveTo(-18, 5, -7, 2)
+    ctx.closePath()
+    ctx.fill()
+    ctx.stroke()
+
+    ctx.restore()
   }
 
   private drawGameOverStage(elapsedSec: number, view: CameraView): void {

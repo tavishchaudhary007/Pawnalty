@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {formatFullGoals, formatShortGoals} from '../../shared/api.ts'
-import type {SoundEffects} from './audio.ts'
+import {readSavedMuteState, SoundEffects, writeSavedMuteState} from './audio.ts'
 import {
   analyzeSwipe,
   computeKeeperPatrolX,
@@ -15,11 +15,14 @@ import {
 } from './difficulty.ts'
 import {BREED_TRAITS, getMoodForGoals} from './dogs.ts'
 import {
+  FIRST_SHOT_HINT_STORAGE_KEY,
   getCameraView,
   getStageLayout,
   isShotCaughtByKeeper,
+  markFirstShotDone,
   PenaltyGameEngine,
   project,
+  readFirstShotDone,
   STAGE_W,
 } from './engine.ts'
 import {getMilestoneAnimalCount} from './parade.ts'
@@ -530,5 +533,40 @@ test('PenaltyGameEngine in-place state reuse resets cleanly across 10th-goal par
       prevRaf
     ;(globalThis as {cancelAnimationFrame?: unknown}).cancelAnimationFrame =
       prevCancelRaf
+  }
+})
+
+test('sound mute state and first-shot ghost hand hint persist in localStorage', () => {
+  const store = new Map<string, string>()
+  const mockStorage: Pick<Storage, 'getItem' | 'setItem'> = {
+    getItem: key => store.get(key) ?? null,
+    setItem: (key, value) => {
+      store.set(key, value)
+    },
+  }
+
+  assert.equal(readSavedMuteState(mockStorage), false)
+  writeSavedMuteState(true, mockStorage)
+  assert.equal(readSavedMuteState(mockStorage), true)
+  writeSavedMuteState(false, mockStorage)
+  assert.equal(readSavedMuteState(mockStorage), false)
+
+  const prevWindow = (globalThis as {window?: unknown}).window
+  ;(globalThis as {window?: unknown}).window = {localStorage: mockStorage}
+  try {
+    const sfx = new SoundEffects()
+    assert.equal(sfx.isMuted(), false)
+    sfx.setMuted(true)
+    assert.equal(store.get('pawnalty-muted'), '1')
+    assert.equal(new SoundEffects().isMuted(), true)
+    store.set('pawnalty-muted', '0')
+    assert.equal(sfx.syncMutedFromStorage(), false)
+
+    assert.equal(readFirstShotDone(mockStorage), false)
+    markFirstShotDone(mockStorage)
+    assert.equal(store.get(FIRST_SHOT_HINT_STORAGE_KEY), '1')
+    assert.equal(readFirstShotDone(mockStorage), true)
+  } finally {
+    ;(globalThis as {window?: unknown}).window = prevWindow
   }
 })
