@@ -10,6 +10,7 @@ import {
   clamp,
   computeKeeperPatrolX,
   getKeeperSweepFrequency,
+  KEEPER_INITIAL_FREQUENCY,
   OVER_BAR_POWER,
   type SwipePoint,
 } from './difficulty.ts'
@@ -154,20 +155,6 @@ type KeeperState = {
   endingPose: 'ending_strut' | 'ending_smug' | 'ending_tears'
 }
 
-type BurstItem = {
-  kind: 'dot' | 'crest'
-  x: number
-  y: number
-  vx: number
-  vy: number
-  size: number
-  life: number
-  maxLife: number
-  rot: number
-  vRot: number
-  floatMode?: boolean
-}
-
 type NetBallDot = {
   wx: number
   wz: number
@@ -256,8 +243,6 @@ export class PenaltyGameEngine {
   private postVibration = 0
   private saveFlashAlpha = 0
   private saveFlashBurstFired = false
-  private starburstTimer = 0
-  private starburstPt = {x: STAGE_W / 2, y: 220}
   private goalBadgePop = 0
   private goalBadgeShrink = 0
   private goalBadgeWx = 0.42
@@ -276,6 +261,7 @@ export class PenaltyGameEngine {
   private ball: BallState = createIdleBall()
   private keeper: KeeperState = createIdleKeeper()
   private keeperPatrolPhase = 0
+  private keeperHopPhase = 0
 
   private activePointerId: number | null = null
   private pressStartTs = 0
@@ -308,8 +294,6 @@ export class PenaltyGameEngine {
   private netSpringDirty = false
   private readonly netDots: NetBallDot[] = []
   private readonly netDotPool: NetBallDot[] = []
-  private readonly bursts: BurstItem[] = []
-  private readonly burstPool: BurstItem[] = []
   private readonly milestoneParades: MilestoneParade[] = []
 
   constructor(
@@ -353,7 +337,6 @@ export class PenaltyGameEngine {
     this.shakeStrength = 0
     this.saveFlashAlpha = 0
     this.saveFlashBurstFired = false
-    this.starburstTimer = 0
     this.goalBadgePop = 0
     this.goalBadgeShrink = 0
     this.goalBadgeWx = 0.42
@@ -367,6 +350,7 @@ export class PenaltyGameEngine {
     this.netBulgeTimer = 0
     this.gameOverFade = 0
     this.keeperPatrolPhase = 0
+    this.keeperHopPhase = 0
     for (let i = 0; i < this.netDots.length; i++) {
       const dot = this.netDots[i]
       if (!dot) continue
@@ -376,11 +360,6 @@ export class PenaltyGameEngine {
       this.netDotPool.push(dot)
     }
     this.netDots.length = 0
-    for (let i = 0; i < this.bursts.length; i++) {
-      const burst = this.bursts[i]
-      if (burst) this.burstPool.push(burst)
-    }
-    this.bursts.length = 0
     this.milestoneParades.length = 0
     this.resetNet()
     this.resetForNextKick()
@@ -751,9 +730,6 @@ export class PenaltyGameEngine {
     if (this.postVibration > 0) {
       this.postVibration = Math.max(0, this.postVibration - dt * 2.5)
     }
-    if (this.starburstTimer > 0) {
-      this.starburstTimer = Math.max(0, this.starburstTimer - dt)
-    }
     if (this.goalBadgePop > 0 && this.goalBadgePop < 1) {
       this.goalBadgePop = Math.min(1, this.goalBadgePop + dt * 5.2)
     }
@@ -780,7 +756,6 @@ export class PenaltyGameEngine {
     }
 
     this.updateNet(dt)
-    this.updateBursts(dt)
     if (this.phase !== 'game_over') {
       for (let i = this.milestoneParades.length - 1; i >= 0; i--) {
         const parade = this.milestoneParades[i]
@@ -838,7 +813,8 @@ export class PenaltyGameEngine {
       GOAL_LEFT,
       GOAL_WIDTH,
     )
-    const hopPhase = Math.abs(Math.sin(this.keeperPatrolPhase * 3))
+    this.keeperHopPhase += Math.PI * KEEPER_INITIAL_FREQUENCY * 3 * dt
+    const hopPhase = Math.abs(Math.sin(this.keeperHopPhase))
     this.keeper.hopOffset = hopPhase * 0.032
     this.keeper.wz = this.keeper.hopOffset
     this.keeper.lean = Math.sin(this.keeperPatrolPhase) * 0.065
@@ -1009,16 +985,6 @@ export class PenaltyGameEngine {
     this.saveFlashAlpha = 0
     this.saveFlashBurstFired = false
     this.crowdCheerTimer = 0
-    const view = this.getCameraView()
-    const hitPt = projectInto(
-      this.keeper.wx,
-      0.95,
-      clamp(this.ball.wz, 0.24, 0.75),
-      view,
-      SCRATCH_PT_A,
-    )
-    this.starburstPt.x = hitPt.x
-    this.starburstPt.y = hitPt.y
 
     this.triggerShake(0.28, 7.5)
     this.audio.playCrowdOhh(true)
@@ -1035,10 +1001,6 @@ export class PenaltyGameEngine {
     this.saveFlashAlpha = 0.15
     this.saveFlashBurstFired = false
     this.crowdCheerTimer = 0
-    const view = this.getCameraView()
-    const goalCenter = projectInto(0, 0.98, 0.5, view, SCRATCH_PT_A)
-    this.starburstPt.x = goalCenter.x
-    this.starburstPt.y = goalCenter.y
 
     if (hitWoodwork) {
       this.audio.playPostClang()
@@ -1129,8 +1091,6 @@ export class PenaltyGameEngine {
     this.saveFlashAlpha = Math.max(this.saveFlashAlpha, tintP * 0.8)
     if (!this.saveFlashBurstFired && this.phaseTimer >= 0.22) {
       this.saveFlashBurstFired = true
-      this.starburstTimer = 0.46
-      this.spawnSaveConfetti(this.starburstPt.x, this.starburstPt.y)
       if (this.netDots.length > 0) {
         this.crestConvertElapsed = 0
         this.scheduleNetDotConversion(0.08)
@@ -1184,72 +1144,15 @@ export class PenaltyGameEngine {
     return lastDelay + 0.62
   }
 
-  private pushBurst(
-    kind: 'dot' | 'crest',
-    x: number,
-    y: number,
-    vx: number,
-    vy: number,
-    size: number,
-    maxLife: number,
-    vRot: number,
-    floatMode = false,
-  ): void {
-    const b = this.burstPool.pop()
-    if (b) {
-      b.kind = kind
-      b.x = x
-      b.y = y
-      b.vx = vx
-      b.vy = vy
-      b.size = size
-      b.life = 0
-      b.maxLife = maxLife
-      b.rot = 0
-      b.vRot = vRot
-      b.floatMode = floatMode
-      this.bursts.push(b)
-      return
-    }
-    this.bursts.push({
-      kind,
-      x,
-      y,
-      vx,
-      vy,
-      size,
-      life: 0,
-      maxLife,
-      rot: 0,
-      vRot,
-      floatMode,
-    })
-  }
-
   private startCatchShakeAndCrestConversion(): void {
-    this.scheduleNetDotConversion(0.08)
+    if (this.netDots.length > 0) {
+      this.scheduleNetDotConversion(0.08)
+      this.crestConvertElapsed = 0
+    }
     this.catchShakeDuration = 0.65
     this.catchShakeTimer = this.catchShakeDuration
-    this.crestConvertElapsed = 0
     this.triggerShake(0.28, 3.6)
     this.audio.playCatchShake()
-
-    // Small starburst dot ring radiating right off the caught ball in the keeper's chest.
-    for (let i = 0; i < 10; i++) {
-      const a = (Math.PI * 2 * i) / 10 + 0.15
-      const speed = 62 + Math.random() * 48
-      this.pushBurst(
-        'dot',
-        this.starburstPt.x,
-        this.starburstPt.y,
-        Math.cos(a) * speed,
-        Math.sin(a) * speed,
-        2.8 + Math.random() * 1.4,
-        0.48 + Math.random() * 0.14,
-        0,
-        false,
-      )
-    }
   }
 
   private enterGameOver(): void {
@@ -1271,42 +1174,6 @@ export class PenaltyGameEngine {
     }
 
     this.callbacks.onRoundEnd({streak: this.streak, reason: this.endReason})
-  }
-
-  private spawnSaveConfetti(cx: number, cy: number, longFloat = false): void {
-    const count = longFloat ? 10 : 8
-    for (let i = 0; i < count; i++) {
-      const a = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.35
-      const speed = longFloat
-        ? 55 + Math.random() * 65
-        : 95 + Math.random() * 90
-      this.pushBurst(
-        'crest',
-        cx,
-        cy,
-        Math.cos(a) * speed,
-        Math.sin(a) * speed - (longFloat ? 25 : 55),
-        longFloat ? 14 + Math.random() * 3 : 13 + Math.random() * 4,
-        longFloat ? 4.2 : 0.95 + Math.random() * 0.3,
-        (Math.random() - 0.5) * (longFloat ? 1.5 : 4),
-        longFloat,
-      )
-    }
-    for (let i = 0; i < 24; i++) {
-      const a = Math.random() * Math.PI * 2
-      const speed = 70 + Math.random() * 140
-      this.pushBurst(
-        'dot',
-        cx,
-        cy,
-        Math.cos(a) * speed,
-        Math.sin(a) * speed - 45,
-        3 + Math.random() * 3.5,
-        0.78 + Math.random() * 0.35,
-        0,
-        false,
-      )
-    }
   }
 
   private impactNet(wx: number, wz: number, power: number): void {
@@ -1370,29 +1237,6 @@ export class PenaltyGameEngine {
       }
     }
     this.netSpringDirty = anyActive
-  }
-
-  private updateBursts(dt: number): void {
-    for (let i = this.bursts.length - 1; i >= 0; i--) {
-      const b = this.bursts[i]
-      if (!b) continue
-      b.life += dt
-      if (b.life >= b.maxLife) {
-        this.bursts.splice(i, 1)
-        this.burstPool.push(b)
-        continue
-      }
-      b.x += b.vx * dt
-      b.y += b.vy * dt
-      if (b.floatMode) {
-        const damp = Math.exp(-3.4 * dt)
-        b.vx *= damp
-        b.vy = b.vy * damp + Math.sin(b.life * 4.5 + b.x) * 8 * dt
-      } else {
-        b.vy += 240 * dt
-      }
-      b.rot += b.vRot * dt
-    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1703,8 +1547,6 @@ export class PenaltyGameEngine {
         this.drawInPlayKeeper(elapsedSec, view)
       }
     }
-
-    this.drawStarburstAndConfetti()
 
     if (this.phase === 'game_over') {
       this.drawGameOverStage(elapsedSec, view)
@@ -2948,56 +2790,6 @@ export class PenaltyGameEngine {
     }
 
     drawFlatSoccerBall(this.ctx, pos.x, pos.y, r, tiltRot, squashX, squashY)
-  }
-
-  private drawStarburstAndConfetti(): void {
-    const {ctx} = this
-
-    if (this.starburstTimer > 0) {
-      const p = 1 - this.starburstTimer / 0.52
-      const r = 26 + p * 48
-      ctx.save()
-      ctx.translate(this.starburstPt.x, this.starburstPt.y)
-      ctx.globalAlpha = 1 - p
-      ctx.fillStyle = '#ffffff'
-      ctx.beginPath()
-      const spikes = 10
-      for (let i = 0; i < spikes * 2; i++) {
-        const rad = i % 2 === 0 ? r : r * 0.45
-        const a = (i * Math.PI) / spikes
-        const x = Math.cos(a) * rad
-        const y = Math.sin(a) * rad
-        if (i === 0) ctx.moveTo(x, y)
-        else ctx.lineTo(x, y)
-      }
-      ctx.closePath()
-      ctx.fill()
-      ctx.restore()
-    }
-
-    for (const item of this.bursts) {
-      const lifeRatio = item.life / item.maxLife
-      const alpha = item.floatMode
-        ? lifeRatio < 0.75
-          ? 1
-          : (1 - lifeRatio) / 0.25
-        : 1 - lifeRatio
-      ctx.save()
-      ctx.globalAlpha = clamp(alpha, 0, 1)
-      if (item.kind === 'dot') {
-        ctx.fillStyle = '#ffffff'
-        ctx.beginPath()
-        ctx.arc(item.x, item.y, item.size, 0, Math.PI * 2)
-        ctx.fill()
-      } else if (this.rivalTeam) {
-        const badgeTeam =
-          item.floatMode && this.yourTeam ? this.yourTeam : this.rivalTeam
-        ctx.translate(item.x, item.y)
-        ctx.rotate(item.rot)
-        drawRoundCrest(ctx, 0, 0, item.size, badgeTeam)
-      }
-      ctx.restore()
-    }
   }
 
   private drawGameOverStage(elapsedSec: number, view: CameraView): void {

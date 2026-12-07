@@ -389,8 +389,8 @@ test('PenaltyGameEngine in-place state reuse resets cleanly across 10th-goal par
     type TestEngineInternal = {
       phase: string
       streak: number
+      crestConvertElapsed: number
       netDots: Array<{wx: number; wz: number; crestDelay?: number}>
-      bursts: Array<{floatMode?: boolean}>
       milestoneParades: Array<{milestone: number; elapsed: number}>
       ball: {
         wx: number
@@ -402,6 +402,7 @@ test('PenaltyGameEngine in-place state reuse resets cleanly across 10th-goal par
       }
       keeper: {
         wx: number
+        hopOffset: number
         pose: string
         mood: string
         lean: number
@@ -409,6 +410,7 @@ test('PenaltyGameEngine in-place state reuse resets cleanly across 10th-goal par
         squashY: number
         goalReactTimer: number
       }
+      keeperHopPhase: number
       launchShot: (aimX: number, power: number, bend: number) => void
       update: (dt: number) => void
     }
@@ -433,6 +435,13 @@ test('PenaltyGameEngine in-place state reuse resets cleanly across 10th-goal par
 
     engine.startNewRun({yourTeam, rivalTeam, previousBest: 5})
 
+    // Verify body up-and-down hop phase rate stays constant regardless of streak.
+    const hop0Start = internal.keeperHopPhase
+    internal.update(0.25)
+    const hop0Delta = internal.keeperHopPhase - hop0Start
+    const expectedHopDelta = Math.PI * KEEPER_INITIAL_FREQUENCY * 3 * 0.25
+    assert.ok(Math.abs(hop0Delta - expectedHopDelta) < 1e-9)
+
     // 1. Score 10 consecutive goals and trigger 10th-goal parade + wail transition.
     for (let g = 1; g <= 10; g++) {
       assert.equal(internal.phase, 'ready')
@@ -445,6 +454,14 @@ test('PenaltyGameEngine in-place state reuse resets cleanly across 10th-goal par
       assert.equal(internal.ball.wy, 0)
       assert.equal(internal.ball.resolvedOutcome, 'pending')
     }
+    const hop10Start = internal.keeperHopPhase
+    internal.update(0.25)
+    const hop10Delta = internal.keeperHopPhase - hop10Start
+    assert.ok(Math.abs(hop10Delta - hop0Delta) < 1e-9)
+    assert.ok(
+      internal.keeper.hopOffset >= 0 && internal.keeper.hopOffset <= 0.032,
+    )
+
     assert.equal(goals.length, 10)
     assert.equal(cheerCount, 10)
     assert.equal(paradeFanfares, 1)
@@ -455,22 +472,22 @@ test('PenaltyGameEngine in-place state reuse resets cleanly across 10th-goal par
     internal.update(0.25)
     assert.ok((internal.milestoneParades[0]?.elapsed ?? 0) > 0.2)
 
-    // 2. Trigger a save right at the keeper -> verify bursts + game_over callback.
+    // 2. Trigger a save right at the keeper -> verify conversion + game_over callback.
     internal.launchShot(predictKeeperXAtCross(0.72), 0.72, 0)
     stepUntil(() => internal.phase === 'post_shot')
     assert.equal(internal.ball.resolvedOutcome, 'saved')
     assert.equal(internal.keeper.pose, 'block')
-    stepUntil(() => internal.bursts.length > 0, 200)
     stepUntil(() => ends.length === 1, 600)
     assert.equal(ends[0]?.streak, 10)
     assert.equal(ends[0]?.reason, 'Saved by the keeper!')
 
-    // 3. Restart -> confirm zero leaked timers, bursts, parade, ball/keeper, or net dots.
+    // 3. Restart -> confirm zero leaked timers, parade, ball/keeper, hop phase, or net dots.
     engine.startNewRun({yourTeam, rivalTeam, previousBest: 10})
     assert.equal(internal.phase, 'ready')
     assert.equal(internal.streak, 0)
+    assert.equal(internal.keeperHopPhase, 0)
+    assert.equal(internal.crestConvertElapsed, -1)
     assert.equal(internal.netDots.length, 0)
-    assert.equal(internal.bursts.length, 0)
     assert.equal(internal.milestoneParades.length, 0)
     assert.equal(internal.ball.wx, 0)
     assert.equal(internal.ball.wy, 0)
@@ -485,21 +502,23 @@ test('PenaltyGameEngine in-place state reuse resets cleanly across 10th-goal par
     assert.equal(internal.keeper.squashX, 1.065)
     assert.equal(internal.keeper.squashY, 0.935)
 
-    // 4. Trigger a wide miss -> verify bursts mid-post_shot, restart mid-burst clears pool cleanly,
-    //    then complete another miss -> game_over and restart + score.
-    internal.launchShot(1.38, 0.75, 0)
-    stepUntil(() => internal.bursts.length > 0, 200)
-    assert.equal(internal.ball.resolvedOutcome, 'miss')
-    engine.startNewRun({yourTeam, rivalTeam, previousBest: 10})
-    assert.equal(internal.bursts.length, 0)
-
+    // 4. Trigger a wide miss & zero-goal save -> verify zero net dots or crest conversions occur.
     internal.launchShot(1.38, 0.75, 0)
     stepUntil(() => ends.length === 2, 400)
     assert.equal(ends[1]?.streak, 0)
     assert.equal(ends[1]?.reason, 'Wide of the post!')
+    assert.equal(internal.netDots.length, 0)
+    assert.equal(internal.crestConvertElapsed, -1)
 
     engine.startNewRun({yourTeam, rivalTeam, previousBest: 10})
-    assert.equal(internal.bursts.length, 0)
+    internal.launchShot(predictKeeperXAtCross(0.72), 0.72, 0)
+    stepUntil(() => ends.length === 3, 600)
+    assert.equal(ends[2]?.streak, 0)
+    assert.equal(ends[2]?.reason, 'Saved by the keeper!')
+    assert.equal(internal.netDots.length, 0)
+    assert.equal(internal.crestConvertElapsed, -1)
+
+    engine.startNewRun({yourTeam, rivalTeam, previousBest: 10})
     const openAfterMiss = predictKeeperXAtCross(0.72) >= 0 ? -0.82 : 0.82
     internal.launchShot(openAfterMiss, 0.72, 0)
     stepUntil(() => internal.streak === 1)
