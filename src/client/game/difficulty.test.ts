@@ -638,3 +638,26 @@ test('splash banner static layer cache builds bokeh blur and stands once per siz
     ;(globalThis as {document?: unknown}).document = prevDocument
   }
 })
+
+test('mobile, inline, and desktop viewports keep stage layouts bounded without clipping goalposts', () => {
+  const viewports = [
+    {name: 'small-mobile', w: 360, h: 640},
+    {name: 'modern-mobile', w: 390, h: 844},
+    {name: 'inline-post', w: 397, h: 459},
+    {name: 'compact-inline', w: 400, h: 320},
+    {name: 'desktop-stage', w: 440, h: 720},
+  ]
+
+  for (const vp of viewports) {
+    const layout = getStageLayout(vp.w, vp.h)
+    assert.ok(layout.scale > 0, `${vp.name} scale > 0`)
+    assert.ok(layout.stageH >= 420 && layout.stageH <= 660, `${vp.name} stageH`)
+    const view = getCameraView(layout.stageH)
+    const leftPost = project(-1, 1, 0, view)
+    const rightPost = project(1, 1, 0, view)
+    const ballSpot = project(0, 0, 0, view)
+    assert.ok(leftPost.x >= 0 && leftPost.x < rightPost.x)
+    assert.ok(rightPost.x <= STAGE_W)
+    assert.ok(ballSpot.y < layout.stageH && ballSpot.y > view.goalLineY)
+  }
+})

@@ -15,6 +15,8 @@ import {
   type TeamSuggestionsRsp,
 } from '../shared/api.ts'
 
+export const DEFAULT_REQUEST_TIMEOUT_MS = 12_000
+
 export class ApiError extends Error {
   readonly status: number
   readonly nextChangeAtMs?: number
@@ -26,17 +28,73 @@ export class ApiError extends Error {
       this.nextChangeAtMs = nextChangeAtMs
     }
   }
+
+  /** Returns true when retrying the same request after a transient failure is safe. */
+  isRetryable(): boolean {
+    return (
+      this.status === 0 ||
+      this.status === 408 ||
+      this.status === 429 ||
+      this.status >= 500
+    )
+  }
 }
 
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const rsp = await fetch(url, {
-    ...init,
-    headers: {
-      Accept: 'application/json',
-      ...(init?.body ? {'Content-Type': 'application/json'} : {}),
-      ...init?.headers,
-    },
-  })
+async function requestJson<T>(
+  url: string,
+  init?: RequestInit & {timeoutMs?: number},
+): Promise<T> {
+  const timeoutMs = init?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
+  const controller = new AbortController()
+  const externalSignal = init?.signal
+  let timedOut = false
+
+  if (externalSignal?.aborted) {
+    controller.abort(externalSignal.reason)
+  }
+
+  const onExternalAbort = () => {
+    controller.abort(externalSignal?.reason)
+  }
+  externalSignal?.addEventListener('abort', onExternalAbort, {once: true})
+
+  const timerId =
+    timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true
+          controller.abort()
+        }, timeoutMs)
+      : null
+
+  let rsp: Response
+  try {
+    rsp = await fetch(url, {
+      ...init,
+      signal: controller.signal,
+      headers: {
+        Accept: 'application/json',
+        ...(init?.body ? {'Content-Type': 'application/json'} : {}),
+        ...init?.headers,
+      },
+    })
+  } catch (err) {
+    if (externalSignal?.aborted) {
+      throw err
+    }
+    if (timedOut) {
+      throw new ApiError(
+        408,
+        'Request timed out — check your connection and try again.',
+      )
+    }
+    throw new ApiError(
+      0,
+      'Network connection interrupted — check your connection and try again.',
+    )
+  } finally {
+    if (timerId !== null) clearTimeout(timerId)
+    externalSignal?.removeEventListener('abort', onExternalAbort)
+  }
 
   if (!rsp.ok) {
     let message = `Request failed (${rsp.status})`

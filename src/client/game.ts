@@ -12,8 +12,10 @@ import {
   formatShortGoals,
   type GameInitRsp,
   type LeaderboardEntry,
+  type LeaderboardRsp,
   normalizeSubredditInput,
   type PickedTeam,
+  type SubmitScoreRsp,
   sanitizeShareNote,
   type TeamLookupRsp,
   type TeamStanding,
@@ -234,6 +236,9 @@ const goSubscribeBtn = document.getElementById(
 const goStatusMsgEl = document.getElementById(
   'go-status-msg',
 ) as HTMLParagraphElement
+const goRetryScoreBtn = document.getElementById(
+  'go-retry-score-btn',
+) as HTMLButtonElement
 const shareConfirmModal = document.getElementById(
   'share-confirm-modal',
 ) as HTMLElement
@@ -299,6 +304,14 @@ let isSubmittingShare = false
 let activeRunToken: string | null = null
 let activeRunTokenPromise: Promise<string | null> | null = null
 let activeRunSeq = 0
+let isLoadingInit = false
+let isSubmittingScore = false
+let lastShootoutStartMs = 0
+let pendingScoreRetry: {
+  teamId: string
+  streak: number
+  runToken: string
+} | null = null
 
 let currentScreen: AppScreen = 'menu'
 let menuRafId: number | null = null
@@ -502,6 +515,10 @@ async function init(): Promise<void> {
     openShareConfirmModal()
   })
 
+  goRetryScoreBtn.addEventListener('click', () => {
+    void retryPendingScoreSave()
+  })
+
   goSubscribeBtn.addEventListener('click', ev => {
     void handleSubscribeClick(ev)
   })
@@ -603,6 +620,9 @@ async function init(): Promise<void> {
 }
 
 async function loadInitialData(): Promise<void> {
+  if (isLoadingInit) return
+  isLoadingInit = true
+  menuRetryBtn.disabled = true
   menuErrorRow.classList.add('hidden')
   try {
     const data: GameInitRsp = await fetchInit()
@@ -640,6 +660,9 @@ async function loadInitialData(): Promise<void> {
       renderSidePanelsError()
     }
     showToast(msg)
+  } finally {
+    isLoadingInit = false
+    menuRetryBtn.disabled = false
   }
 }
 
@@ -1218,32 +1241,67 @@ async function handleConfirmPickedTeam(): Promise<void> {
 // ---------------------------------------------------------------------------
 // Play & Game Over
 // ---------------------------------------------------------------------------
+function requestRunTokenWithRetry(runSeq: number): Promise<string | null> {
+  return fetchStartRun()
+    .then(rsp => {
+      if (runSeq === activeRunSeq) {
+        activeRunToken = rsp.runToken
+      }
+      return rsp.runToken
+    })
+    .catch(() => {
+      if (runSeq !== activeRunSeq) return null
+      return new Promise<string | null>(resolve => {
+        window.setTimeout(() => {
+          if (runSeq !== activeRunSeq) {
+            resolve(null)
+            return
+          }
+          void fetchStartRun()
+            .then(rsp => {
+              if (runSeq === activeRunSeq) {
+                activeRunToken = rsp.runToken
+              }
+              resolve(rsp.runToken)
+            })
+            .catch(() => resolve(null))
+        }, 350)
+      })
+    })
+}
+
 function startPitchShootout(): void {
   if (username !== null && pickedTeam === null) {
     openTeamPicker({required: true, returnTo: 'menu'})
     return
   }
 
+  const nowMs = performance.now()
+  if (nowMs - lastShootoutStartMs < 280) return
+  if (
+    currentScreen === 'play' &&
+    gameoverOverlay.classList.contains('hidden')
+  ) {
+    return
+  }
+  lastShootoutStartMs = nowMs
+
   clearPendingGoalHud()
+  closeShareConfirmModal()
   audio.stopOpeningScreen()
   audio.enableConstantCrowd()
   audio.unlock()
   liveGoalsRun = 0
   hasSharedRun = false
+  pendingScoreRetry = null
+  isSubmittingScore = false
+  goRetryScoreBtn.classList.add('hidden')
+  goRetryScoreBtn.disabled = false
   activeRunSeq += 1
   const runSeq = activeRunSeq
   activeRunToken = null
   activeRunTokenPromise =
-    username !== null
-      ? fetchStartRun()
-          .then(rsp => {
-            if (runSeq === activeRunSeq) {
-              activeRunToken = rsp.runToken
-            }
-            return rsp.runToken
-          })
-          .catch(() => null)
-      : null
+    username !== null ? requestRunTokenWithRetry(runSeq) : null
   showScreen('play')
   gameoverOverlay.classList.add('hidden')
   newBestPill.classList.add('hidden')
@@ -1314,10 +1372,57 @@ function updateGameOverTeamPill(): void {
   goChangeTeamBtn.classList.remove('hidden')
 }
 
+function applyScoreSubmitSuccess(rsp: SubmitScoreRsp): void {
+  activeRunToken = null
+  activeRunTokenPromise = null
+  pendingScoreRetry = null
+  goRetryScoreBtn.classList.add('hidden')
+  personalBest = rsp.best
+  userTotalGoals = rsp.userTotalGoals
+  userRank = rsp.userRank
+  userTotalGoalsRank = rsp.userTotalGoalsRank
+  userDailyBest = rsp.userDailyBest
+  userDailyRank = rsp.userDailyRank
+  teams = rsp.teams
+  players = rsp.players
+  totalGoalsPlayers = rsp.totalGoalsPlayers
+  dailyPlayers = rsp.dailyPlayers
+
+  syncActiveMatchPair()
+  renderSidePanels()
+
+  goTotalGoalsEl.textContent = formatFullGoals(userTotalGoals)
+  goBestGameEl.textContent = `${personalBest}`
+  updateBottomHud(true)
+  goStatusMsgEl.textContent = rsp.isNewBest ? 'New personal best saved!' : ''
+}
+
+function applyLeaderboardSync(rsp: LeaderboardRsp): void {
+  teams = rsp.teams
+  players = rsp.players
+  totalGoalsPlayers = rsp.totalGoalsPlayers
+  dailyPlayers = rsp.dailyPlayers
+  personalBest = rsp.user.best
+  userTotalGoals = rsp.user.totalGoals
+  userRank = rsp.user.rank
+  userTotalGoalsRank = rsp.user.totalGoalsRank
+  userDailyBest = rsp.user.dailyBest
+  userDailyRank = rsp.user.dailyRank
+
+  syncActiveMatchPair()
+  renderSidePanels()
+
+  goTotalGoalsEl.textContent = formatFullGoals(userTotalGoals)
+  goBestGameEl.textContent = `${personalBest}`
+  updateBottomHud(true)
+}
+
 async function handleRoundEnd(streak: number): Promise<void> {
   clearPendingGoalHud()
   liveGoalsRun = streak
   hasSharedRun = false
+  pendingScoreRetry = null
+  goRetryScoreBtn.classList.add('hidden')
 
   if (streak > personalBest) {
     personalBest = streak
@@ -1355,89 +1460,97 @@ async function handleRoundEnd(streak: number): Promise<void> {
     return
   }
 
+  if (isSubmittingScore) return
+  isSubmittingScore = true
+  let submittedToken: string | null = null
   try {
     if (streak > 0) {
       const runToken =
         activeRunToken ??
         (activeRunTokenPromise !== null ? await activeRunTokenPromise : null)
       if (!runToken) {
-        throw new Error('Could not verify run session. Please try again.')
+        throw new Error('Could not verify run session offline.')
       }
+      submittedToken = runToken
       const rsp = await fetchSubmitScore(activeYourTeam.id, streak, runToken)
-      activeRunToken = null
-      activeRunTokenPromise = null
-      personalBest = rsp.best
-      userTotalGoals = rsp.userTotalGoals
-      userRank = rsp.userRank
-      userTotalGoalsRank = rsp.userTotalGoalsRank
-      userDailyBest = rsp.userDailyBest
-      userDailyRank = rsp.userDailyRank
-      teams = rsp.teams
-      players = rsp.players
-      totalGoalsPlayers = rsp.totalGoalsPlayers
-      dailyPlayers = rsp.dailyPlayers
-
-      syncActiveMatchPair()
-      renderSidePanels()
-
-      goTotalGoalsEl.textContent = formatFullGoals(userTotalGoals)
-      goBestGameEl.textContent = `${personalBest}`
-      updateBottomHud(true)
-      goStatusMsgEl.textContent = rsp.isNewBest
-        ? 'New personal best saved!'
-        : ''
+      applyScoreSubmitSuccess(rsp)
     } else {
       const rsp = await fetchLeaderboard()
-      teams = rsp.teams
-      players = rsp.players
-      totalGoalsPlayers = rsp.totalGoalsPlayers
-      dailyPlayers = rsp.dailyPlayers
-      personalBest = rsp.user.best
-      userTotalGoals = rsp.user.totalGoals
-      userRank = rsp.user.rank
-      userTotalGoalsRank = rsp.user.totalGoalsRank
-      userDailyBest = rsp.user.dailyBest
-      userDailyRank = rsp.user.dailyRank
-
-      syncActiveMatchPair()
-      renderSidePanels()
-
-      goTotalGoalsEl.textContent = formatFullGoals(userTotalGoals)
-      goBestGameEl.textContent = `${personalBest}`
-      updateBottomHud(true)
+      applyLeaderboardSync(rsp)
     }
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
       goStatusMsgEl.textContent = 'Log in to play for your team'
     } else if (err instanceof ApiError && err.status === 409) {
-      // Score already recorded on an earlier attempt; sync standings cleanly without duplicate totals.
       activeRunToken = null
       activeRunTokenPromise = null
+      pendingScoreRetry = null
+      goRetryScoreBtn.classList.add('hidden')
       try {
         const synced = await fetchLeaderboard()
-        teams = synced.teams
-        players = synced.players
-        totalGoalsPlayers = synced.totalGoalsPlayers
-        dailyPlayers = synced.dailyPlayers
-        personalBest = synced.user.best
-        userTotalGoals = synced.user.totalGoals
-        userRank = synced.user.rank
-        userTotalGoalsRank = synced.user.totalGoalsRank
-        userDailyBest = synced.user.dailyBest
-        userDailyRank = synced.user.dailyRank
-        syncActiveMatchPair()
-        renderSidePanels()
-        goTotalGoalsEl.textContent = formatFullGoals(userTotalGoals)
-        goBestGameEl.textContent = `${personalBest}`
-        updateBottomHud(true)
+        applyLeaderboardSync(synced)
         goStatusMsgEl.textContent = ''
       } catch {
         goStatusMsgEl.textContent = err.message
       }
     } else {
+      const retryable = !(err instanceof ApiError) || err.isRetryable()
+      if (streak > 0 && submittedToken && retryable) {
+        pendingScoreRetry = {
+          teamId: activeYourTeam.id,
+          streak,
+          runToken: submittedToken,
+        }
+        goRetryScoreBtn.disabled = false
+        goRetryScoreBtn.textContent = 'Retry save'
+        goRetryScoreBtn.classList.remove('hidden')
+      }
       goStatusMsgEl.textContent =
         err instanceof Error ? err.message : 'Unable to save score'
     }
+  } finally {
+    isSubmittingScore = false
+  }
+}
+
+async function retryPendingScoreSave(): Promise<void> {
+  if (!pendingScoreRetry || isSubmittingScore) return
+  isSubmittingScore = true
+  goRetryScoreBtn.disabled = true
+  goRetryScoreBtn.textContent = 'Saving...'
+  goStatusMsgEl.textContent = 'Retrying score save...'
+
+  const payload = pendingScoreRetry
+  try {
+    const rsp = await fetchSubmitScore(
+      payload.teamId,
+      payload.streak,
+      payload.runToken,
+    )
+    applyScoreSubmitSuccess(rsp)
+    showToast({text: 'Score saved!', appearance: 'success'})
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 409) {
+      pendingScoreRetry = null
+      goRetryScoreBtn.classList.add('hidden')
+      try {
+        const synced = await fetchLeaderboard()
+        applyLeaderboardSync(synced)
+        goStatusMsgEl.textContent = ''
+      } catch {
+        goStatusMsgEl.textContent = err.message
+      }
+    } else {
+      const msg = err instanceof Error ? err.message : 'Unable to save score'
+      goStatusMsgEl.textContent = msg
+      const retryable = !(err instanceof ApiError) || err.isRetryable()
+      goRetryScoreBtn.classList.toggle('hidden', !retryable)
+      goRetryScoreBtn.disabled = false
+      goRetryScoreBtn.textContent = 'Retry save'
+      showToast(msg)
+    }
+  } finally {
+    isSubmittingScore = false
   }
 }
 

@@ -1507,6 +1507,14 @@ button:active:not(:disabled) {
   opacity: 0.65;
 }
 
+.go-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .go-status-msg {
   margin: 0;
   font-size: 0.78rem;
