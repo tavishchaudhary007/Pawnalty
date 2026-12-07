@@ -2,6 +2,7 @@ import {redis} from '@devvit/web/server'
 import type {JsonObject, T1, T3} from '@devvit/web/shared'
 import {
   buildTeamVisuals,
+  computeMinimumRunDurationMs,
   DAILY_TOP_PLAYERS_LIMIT,
   DEFAULT_TEAMS,
   type LeaderboardEntry,
@@ -63,8 +64,19 @@ function pinnedCommentKey(t3: T3): string {
   return `post:${t3}:pinned_comment`
 }
 
+function runTokenKey(t3: T3, token: string): string {
+  return `post:${t3}:run:${token}`
+}
+
+function rateLimitKey(scope: string, userId: string, bucket: number): string {
+  return `rl:${scope}:${userId}:${bucket}`
+}
+
 const DAILY_BEST_TTL_SEC = 48 * 60 * 60
 const USER_DATA_RETENTION_TTL_SEC = 30 * 24 * 60 * 60
+const RUN_TOKEN_TTL_SEC = 60 * 60
+const CONSUMED_RUN_TTL_SEC = 10 * 60
+const RUN_TOKEN_FORMAT_RE = /^[a-zA-Z0-9_-]{8,128}$/
 
 function userPickedTeamKey(userId: string): string {
   return `user:${userId}:team`
@@ -94,6 +106,115 @@ function parseTeamMeta(raw: string | null | undefined): StoredTeamMeta | null {
   } catch {
     return null
   }
+}
+
+/** Fixed-window Redis rate limiter returning whether the request is within `maxPerWindow`. */
+export async function dbCheckRateLimit(
+  scope: string,
+  userId: string,
+  maxPerWindow: number,
+  windowSec: number,
+  nowMs = Date.now(),
+): Promise<boolean> {
+  const bucket = Math.floor(nowMs / (windowSec * 1000))
+  const key = rateLimitKey(scope, userId, bucket)
+  const count = await redis.incrBy(key, 1)
+  if (count === 1) {
+    await redis.expire(key, windowSec + 5)
+  }
+  return count <= maxPerWindow
+}
+
+/** Stores a newly issued single-use server run token in Redis. */
+export async function dbIssueRunToken(
+  t3: T3,
+  userId: string,
+  username: string,
+  token: string,
+  nowMs = Date.now(),
+): Promise<{issuedAtMs: number; expiresAtMs: number}> {
+  const key = runTokenKey(t3, token)
+  await redis.hSet(key, {
+    userId,
+    username,
+    postId: t3,
+    issuedAtMs: `${nowMs}`,
+  })
+  await redis.expire(key, RUN_TOKEN_TTL_SEC)
+  return {
+    issuedAtMs: nowMs,
+    expiresAtMs: nowMs + RUN_TOKEN_TTL_SEC * 1000,
+  }
+}
+
+export type ConsumeRunTokenResult =
+  | {ok: true}
+  | {ok: false; status: 400 | 403 | 409; error: string}
+
+/**
+ * Verifies ownership, realistic shootout elapsed duration, and atomically consumes
+ * a run token so duplicate or replayed score submissions are rejected.
+ */
+export async function dbConsumeRunToken(
+  t3: T3,
+  userId: string,
+  token: string | undefined,
+  streak: number,
+  nowMs = Date.now(),
+): Promise<ConsumeRunTokenResult> {
+  const cleanToken = typeof token === 'string' ? token.trim() : ''
+  if (!RUN_TOKEN_FORMAT_RE.test(cleanToken)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Missing or invalid run session token',
+    }
+  }
+
+  const key = runTokenKey(t3, cleanToken)
+  const record = await redis.hGetAll(key)
+  if (!record.userId || !record.issuedAtMs || !record.postId) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Run session expired or invalid. Play again to save your score.',
+    }
+  }
+  if (record.userId !== userId || record.postId !== t3) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Run session does not match this player or match post.',
+    }
+  }
+  if (record.consumed === '1') {
+    return {
+      ok: false,
+      status: 409,
+      error: 'Score for this run has already been submitted.',
+    }
+  }
+
+  const issuedAtMs = Number(record.issuedAtMs)
+  const minDurationMs = computeMinimumRunDurationMs(streak)
+  if (!Number.isFinite(issuedAtMs) || nowMs - issuedAtMs < minDurationMs) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Run completed too fast to verify. Please play again.',
+    }
+  }
+
+  const claimed = await redis.hSetNX(key, 'consumed', '1')
+  if (claimed !== 1) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'Score for this run has already been submitted.',
+    }
+  }
+  await redis.expire(key, CONSUMED_RUN_TTL_SEC)
+  return {ok: true}
 }
 
 /** Gets the single pinned score-sharing prompt comment ID for a post, if any. */

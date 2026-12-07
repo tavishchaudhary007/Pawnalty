@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto'
 import {once} from 'node:events'
 import type {IncomingMessage, ServerResponse} from 'node:http'
 import {context, reddit} from '@devvit/web/server'
@@ -28,6 +29,7 @@ import {
   type PickTeamRsp,
   type ShareScoreReq,
   type ShareScoreRsp,
+  type StartRunRsp,
   type SubmitScoreReq,
   type SubmitScoreRsp,
   sanitizeShareNote,
@@ -37,7 +39,9 @@ import {
 } from '../shared/api.ts'
 import {
   dbBackfillUserTeamIcon,
+  dbCheckRateLimit,
   dbClearPinnedCommentId,
+  dbConsumeRunToken,
   dbDeletePostData,
   dbGetCachedSubredditLookup,
   dbGetLeaderboard,
@@ -46,6 +50,7 @@ import {
   dbGetTeamSuggestions,
   dbGetUserPickedTeam,
   dbHandleCommentDeleted,
+  dbIssueRunToken,
   dbRecordScore,
   dbResolveTeam,
   dbSavePostMeta,
@@ -54,11 +59,16 @@ import {
   dbSetUserPickedTeam,
 } from './db.ts'
 
+const RATE_LIMIT_WINDOW_SEC = 60
+const MAX_RUN_STARTS_PER_WINDOW = 60
+const MAX_SCORE_SUBMISSIONS_PER_WINDOW = 30
+
 type AnyRsp =
   | GameInitRsp
   | TeamLookupRsp
   | TeamSuggestionsRsp
   | PickTeamRsp
+  | StartRunRsp
   | SubmitScoreRsp
   | LeaderboardRsp
   | ShareScoreRsp
@@ -178,6 +188,9 @@ async function route(
         break
       case Endpoint.PickTeam:
         rsp = await routePickTeam(reqMsg)
+        break
+      case Endpoint.StartRun:
+        rsp = await routeStartRun()
         break
       case Endpoint.Score:
         rsp = await routeScore(reqMsg)
@@ -446,8 +459,37 @@ async function routePickTeam(reqMsg: IncomingMessage): Promise<PickTeamRsp> {
   }
 }
 
+async function routeStartRun(): Promise<StartRunRsp> {
+  const t3 = requirePostId()
+  const userId = requireUserId()
+  const username = requireUsername()
+
+  const withinLimit = await dbCheckRateLimit(
+    'run_start',
+    userId,
+    MAX_RUN_STARTS_PER_WINDOW,
+    RATE_LIMIT_WINDOW_SEC,
+  )
+  if (!withinLimit) {
+    throw new HttpError(
+      429,
+      'Too many rounds started in a short time. Wait a moment and try again.',
+    )
+  }
+
+  const runToken = randomUUID()
+  const {issuedAtMs, expiresAtMs} = await dbIssueRunToken(
+    t3,
+    userId,
+    username,
+    runToken,
+  )
+  return {runToken, issuedAtMs, expiresAtMs}
+}
+
 async function routeScore(reqMsg: IncomingMessage): Promise<SubmitScoreRsp> {
   const t3 = requirePostId()
+  const userId = requireUserId()
   const username = requireUsername()
   const body = await readJson<Partial<SubmitScoreReq>>(reqMsg)
 
@@ -458,9 +500,20 @@ async function routeScore(reqMsg: IncomingMessage): Promise<SubmitScoreRsp> {
     )
   }
 
-  const pickedTeam = context.userId
-    ? await dbGetUserPickedTeam(context.userId)
-    : null
+  const withinLimit = await dbCheckRateLimit(
+    'score_submit',
+    userId,
+    MAX_SCORE_SUBMISSIONS_PER_WINDOW,
+    RATE_LIMIT_WINDOW_SEC,
+  )
+  if (!withinLimit) {
+    throw new HttpError(
+      429,
+      'Score submissions are temporarily rate-limited. Wait a moment and retry.',
+    )
+  }
+
+  const pickedTeam = await dbGetUserPickedTeam(userId)
 
   let targetTeamId: string | undefined
   if (pickedTeam) {
@@ -474,6 +527,11 @@ async function routeScore(reqMsg: IncomingMessage): Promise<SubmitScoreRsp> {
     throw new HttpError(400, 'Pick your subreddit team before scoring')
   }
 
+  const claim = await dbConsumeRunToken(t3, userId, body.runToken, body.streak)
+  if (!claim.ok) {
+    throw new HttpError(claim.status, claim.error)
+  }
+
   const {best, userTotalGoals, isNewBest, teamTotal} = await dbRecordScore(
     t3,
     username,
@@ -482,7 +540,7 @@ async function routeScore(reqMsg: IncomingMessage): Promise<SubmitScoreRsp> {
   )
   const leaderboard = await dbGetLeaderboard(
     t3,
-    context.userId,
+    userId,
     username,
     context.postData,
   )

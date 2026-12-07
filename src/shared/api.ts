@@ -146,10 +146,18 @@ export type PickTeamRsp = {
   teams: TeamStanding[]
 }
 
+/** Response for `POST /api/run/start` issuing a single-use server run session token. */
+export type StartRunRsp = {
+  runToken: string
+  issuedAtMs: number
+  expiresAtMs: number
+}
+
 /** Request/response for `POST /api/score` after a shootout ends. */
 export type SubmitScoreReq = {
   team: string
   streak: number
+  runToken: string
 }
 export type SubmitScoreRsp = {
   streak: number
@@ -363,6 +371,15 @@ export function isValidStreak(streak: unknown): streak is number {
   )
 }
 
+/**
+ * Computes minimum plausible shootout run duration in milliseconds for `streak` goals,
+ * derived from minimum ball flight time (0.38s/goal) with async run-start grace.
+ */
+export function computeMinimumRunDurationMs(streak: number): number {
+  if (!Number.isFinite(streak) || streak <= 0) return 0
+  return Math.max(250, streak * 320 - 400)
+}
+
 /** Sanitizes optional player commentary attached to a shared score comment. */
 export function sanitizeShareNote(raw: unknown): string {
   if (typeof raw !== 'string') return ''
@@ -399,6 +416,7 @@ export const Endpoint = {
   LookupTeam: 'api/team/lookup',
   TeamSuggestions: 'api/team/suggestions',
   PickTeam: 'api/team/pick',
+  StartRun: 'api/run/start',
   Score: 'api/score',
   Leaderboard: 'api/leaderboard',
   Share: 'api/share',
@@ -414,6 +432,7 @@ export const EndpointMethod = {
   [Endpoint.LookupTeam]: 'GET',
   [Endpoint.TeamSuggestions]: 'GET',
   [Endpoint.PickTeam]: 'POST',
+  [Endpoint.StartRun]: 'POST',
   [Endpoint.Score]: 'POST',
   [Endpoint.Leaderboard]: 'GET',
   [Endpoint.Share]: 'POST',

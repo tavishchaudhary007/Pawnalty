@@ -60,6 +60,11 @@ function installLocalMocks() {
     }
   }
   redis.expire = async () => {}
+  redis.incrBy = async (key, value) => {
+    const next = Number(kvStore.get(key) ?? 0) + value
+    kvStore.set(key, `${next}`)
+    return next
+  }
   redis.hGet = async (key, field) => hashStore.get(key)?.get(field)
   redis.hMGet = async (key, fields) => {
     const map = hashStore.get(key)
@@ -73,6 +78,12 @@ function installLocalMocks() {
       map.set(k, v)
     }
     return added
+  }
+  redis.hSetNX = async (key, field, value) => {
+    const map = getOrCreateHash(key)
+    if (map.has(field)) return 0
+    map.set(field, value)
+    return 1
   }
   redis.hGetAll = async key => {
     const map = hashStore.get(key)

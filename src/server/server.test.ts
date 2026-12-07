@@ -11,6 +11,7 @@ import {
   normalizeSubredditInput,
   type PickTeamRsp,
   type ShareScoreRsp,
+  type StartRunRsp,
   type SubmitScoreRsp,
   TEAM_CHANGE_COOLDOWN_MS,
   type TeamLookupRsp,
@@ -64,9 +65,11 @@ const origRedis = {
   get: redis.get.bind(redis),
   set: redis.set.bind(redis),
   expire: redis.expire.bind(redis),
+  incrBy: redis.incrBy.bind(redis),
   hGet: redis.hGet.bind(redis),
   hMGet: redis.hMGet.bind(redis),
   hSet: redis.hSet.bind(redis),
+  hSetNX: redis.hSetNX.bind(redis),
   hGetAll: redis.hGetAll.bind(redis),
   hIncrBy: redis.hIncrBy.bind(redis),
   zAdd: redis.zAdd.bind(redis),
@@ -119,6 +122,11 @@ before(async () => {
   redis.expire = async (key, seconds) => {
     ttlStore.set(key, seconds)
   }
+  redis.incrBy = async (key, value) => {
+    const next = Number(kvStore.get(key) ?? 0) + value
+    kvStore.set(key, `${next}`)
+    return next
+  }
   redis.hGet = async (key, field) => hashStore.get(key)?.get(field)
   redis.hMGet = async (key, fields) => {
     const map = hashStore.get(key)
@@ -132,6 +140,12 @@ before(async () => {
       map.set(k, v)
     }
     return added
+  }
+  redis.hSetNX = async (key, field, value) => {
+    const map = getOrCreateHash(key)
+    if (map.has(field)) return 0
+    map.set(field, value)
+    return 1
   }
   redis.hGetAll = async key => {
     const map = hashStore.get(key)
@@ -348,6 +362,17 @@ beforeEach(() => {
   }
 })
 
+async function startAgedRunToken(streak: number): Promise<string> {
+  const rsp = await fetch(`${serverURL}/${Endpoint.StartRun}`, {method: 'POST'})
+  assert.equal(rsp.status, 200)
+  const {runToken} = (await rsp.json()) as StartRunRsp
+  const postId = activeContext.postId ?? 't3_match1'
+  const record = hashStore.get(`post:${postId}:run:${runToken}`)
+  assert.ok(record)
+  record.set('issuedAtMs', `${Date.now() - (streak * 400 + 1000)}`)
+  return runToken
+}
+
 test('normalizeSubredditInput accepts cricket, r/cricket, and /r/cricket', () => {
   assert.equal(normalizeSubredditInput('cricket'), 'cricket')
   assert.equal(normalizeSubredditInput('r/Cricket'), 'cricket')
@@ -514,7 +539,11 @@ test('team change enforces 24h cooldown and keeps previously scored goals on the
   const score1 = await fetch(`${serverURL}/${Endpoint.Score}`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({team: 'cricket', streak: 12}),
+    body: JSON.stringify({
+      team: 'cricket',
+      streak: 12,
+      runToken: await startAgedRunToken(12),
+    }),
   })
   assert.equal(score1.status, 200)
 
@@ -546,7 +575,11 @@ test('team change enforces 24h cooldown and keeps previously scored goals on the
   const score2 = await fetch(`${serverURL}/${Endpoint.Score}`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({team: 'soccer', streak: 7}),
+    body: JSON.stringify({
+      team: 'soccer',
+      streak: 7,
+      runToken: await startAgedRunToken(7),
+    }),
   })
   assert.equal(score2.status, 200)
   const score2Body = (await score2.json()) as SubmitScoreRsp
@@ -597,6 +630,7 @@ test('POST /api/score ignores client username, accumulates team goals, and keeps
     body: JSON.stringify({
       team: 'memes',
       streak: 14,
+      runToken: await startAgedRunToken(14),
       username: 'spoofed_user',
     }),
   })
@@ -610,7 +644,11 @@ test('POST /api/score ignores client username, accumulates team goals, and keeps
   const second = await fetch(`${serverURL}/${Endpoint.Score}`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({team: 'memes', streak: 8}),
+    body: JSON.stringify({
+      team: 'memes',
+      streak: 8,
+      runToken: await startAgedRunToken(8),
+    }),
   })
   assert.equal(second.status, 200)
   const secondRsp = (await second.json()) as SubmitScoreRsp
@@ -666,7 +704,11 @@ test('GET /api/leaderboard returns only active teams, 2-part results (max & tota
     await fetch(`${serverURL}/${Endpoint.Score}`, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({team, streak: i * 2}),
+      body: JSON.stringify({
+        team,
+        streak: i * 2,
+        runToken: await startAgedRunToken(i * 2),
+      }),
     })
   }
 
@@ -683,7 +725,11 @@ test('GET /api/leaderboard returns only active teams, 2-part results (max & tota
     await fetch(`${serverURL}/${Endpoint.Score}`, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({team: 'soccer', streak: 20}),
+      body: JSON.stringify({
+        team: 'soccer',
+        streak: 20,
+        runToken: await startAgedRunToken(20),
+      }),
     })
   }
 
@@ -796,7 +842,11 @@ test('deletion triggers clean up stale pinned comments and deleted post data saf
   await fetch(`${serverURL}/${Endpoint.Score}`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({team: 'cricket', streak: 7}),
+    body: JSON.stringify({
+      team: 'cricket',
+      streak: 7,
+      runToken: await startAgedRunToken(7),
+    }),
   })
   await fetch(`${serverURL}/${Endpoint.Share}`, {
     method: 'POST',
@@ -843,4 +893,99 @@ test('deletion triggers clean up stale pinned comments and deleted post data saf
   assert.equal(kvStore.get('post:t3_match1:pinned_comment'), undefined)
   assert.ok(kvStore.get('user:t2_alice:team'))
   assert.equal(ttlStore.get('user:t2_alice:team'), 30 * 24 * 60 * 60)
+})
+
+test('run tokens block missing, replayed, cross-user, unrealistically fast, and rate-limited score submits', async () => {
+  await fetch(`${serverURL}/${Endpoint.PickTeam}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({subreddit: 'memes'}),
+  })
+
+  // Missing token rejected (400).
+  const missingToken = await fetch(`${serverURL}/${Endpoint.Score}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({team: 'memes', streak: 5}),
+  })
+  assert.equal(missingToken.status, 400)
+
+  // Real token submitted unrealistically fast for 25 goals rejected (400).
+  const startRsp = await fetch(`${serverURL}/${Endpoint.StartRun}`, {
+    method: 'POST',
+  })
+  assert.equal(startRsp.status, 200)
+  const {runToken} = (await startRsp.json()) as StartRunRsp
+
+  const tooFast = await fetch(`${serverURL}/${Endpoint.Score}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({team: 'memes', streak: 25, runToken}),
+  })
+  assert.equal(tooFast.status, 400)
+
+  // Cross-user token ownership rejected (403).
+  activeContext = {
+    appName: 'pawnalty',
+    postId: 't3_match1',
+    subredditName: 'pawnalty_test',
+    userId: 't2_bob',
+    username: 'bob',
+  }
+  const stolen = await fetch(`${serverURL}/${Endpoint.Score}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({team: 'memes', streak: 5, runToken}),
+  })
+  assert.equal(stolen.status, 403)
+
+  // Switch back to alice, age token realistically, submit once -> 200; replay -> 409 with zero extra goals.
+  activeContext = {
+    appName: 'pawnalty',
+    postId: 't3_match1',
+    subredditName: 'pawnalty_test',
+    userId: 't2_alice',
+    username: 'alice',
+  }
+  const record = hashStore.get(`post:t3_match1:run:${runToken}`)
+  assert.ok(record)
+  record.set('issuedAtMs', `${Date.now() - 10_000}`)
+
+  const first = await fetch(`${serverURL}/${Endpoint.Score}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({team: 'memes', streak: 10, runToken}),
+  })
+  assert.equal(first.status, 200)
+  const firstBody = (await first.json()) as SubmitScoreRsp
+  assert.equal(firstBody.teamTotal, 10)
+  assert.equal(firstBody.userTotalGoals, 10)
+
+  const replay = await fetch(`${serverURL}/${Endpoint.Score}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({team: 'memes', streak: 10, runToken}),
+  })
+  assert.equal(replay.status, 409)
+
+  // Rate limiting triggers 429 on excessive score burst while keeping totals clean at 10.
+  let got429 = false
+  for (let i = 0; i < 32; i++) {
+    const token = await startAgedRunToken(1)
+    const burst = await fetch(`${serverURL}/${Endpoint.Score}`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({team: 'memes', streak: 1, runToken: token}),
+    })
+    if (burst.status === 429) {
+      got429 = true
+      break
+    }
+  }
+  assert.equal(got429, true)
+
+  const lb = (await (
+    await fetch(`${serverURL}/${Endpoint.Leaderboard}`)
+  ).json()) as LeaderboardRsp
+  assert.equal(lb.user.best, 10)
 })

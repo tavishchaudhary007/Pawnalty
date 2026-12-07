@@ -7,6 +7,7 @@ import {
   type PickTeamRsp,
   type ShareScoreReq,
   type ShareScoreRsp,
+  type StartRunRsp,
   type SubmitScoreReq,
   type SubmitScoreRsp,
   type TeamLookupRsp,
@@ -82,11 +83,18 @@ export function fetchPickTeam(subreddit: string): Promise<PickTeamRsp> {
   })
 }
 
+export function fetchStartRun(): Promise<StartRunRsp> {
+  return requestJson<StartRunRsp>(`/${Endpoint.StartRun}`, {
+    method: 'POST',
+  })
+}
+
 export function fetchSubmitScore(
   team: string,
   streak: number,
+  runToken: string,
 ): Promise<SubmitScoreRsp> {
-  const req: SubmitScoreReq = {team, streak}
+  const req: SubmitScoreReq = {team, streak, runToken}
   return requestJson<SubmitScoreRsp>(`/${Endpoint.Score}`, {
     method: 'POST',
     body: JSON.stringify(req),

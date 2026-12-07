@@ -26,6 +26,7 @@ import {
   fetchLookupTeam,
   fetchPickTeam,
   fetchShareScore,
+  fetchStartRun,
   fetchSubmitScore,
   fetchTeamSuggestions,
 } from './fetch.ts'
@@ -288,6 +289,9 @@ let activeRivalTeam: TeamStanding = activeMatchPair.teamB
 let liveGoalsRun = 0
 let hasSharedRun = false
 let isSubmittingShare = false
+let activeRunToken: string | null = null
+let activeRunTokenPromise: Promise<string | null> | null = null
+let activeRunSeq = 0
 
 let currentScreen: AppScreen = 'menu'
 let menuRafId: number | null = null
@@ -1173,6 +1177,20 @@ function startPitchShootout(): void {
   audio.unlock()
   liveGoalsRun = 0
   hasSharedRun = false
+  activeRunSeq += 1
+  const runSeq = activeRunSeq
+  activeRunToken = null
+  activeRunTokenPromise =
+    username !== null
+      ? fetchStartRun()
+          .then(rsp => {
+            if (runSeq === activeRunSeq) {
+              activeRunToken = rsp.runToken
+            }
+            return rsp.runToken
+          })
+          .catch(() => null)
+      : null
   showScreen('play')
   gameoverOverlay.classList.add('hidden')
   newBestPill.classList.add('hidden')
@@ -1285,7 +1303,15 @@ async function handleRoundEnd(streak: number): Promise<void> {
 
   try {
     if (streak > 0) {
-      const rsp = await fetchSubmitScore(activeYourTeam.id, streak)
+      const runToken =
+        activeRunToken ??
+        (activeRunTokenPromise !== null ? await activeRunTokenPromise : null)
+      if (!runToken) {
+        throw new Error('Could not verify run session. Please try again.')
+      }
+      const rsp = await fetchSubmitScore(activeYourTeam.id, streak, runToken)
+      activeRunToken = null
+      activeRunTokenPromise = null
       personalBest = rsp.best
       userTotalGoals = rsp.userTotalGoals
       userRank = rsp.userRank
@@ -1329,6 +1355,31 @@ async function handleRoundEnd(streak: number): Promise<void> {
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
       goStatusMsgEl.textContent = 'Log in to play for your team'
+    } else if (err instanceof ApiError && err.status === 409) {
+      // Score already recorded on an earlier attempt; sync standings cleanly without duplicate totals.
+      activeRunToken = null
+      activeRunTokenPromise = null
+      try {
+        const synced = await fetchLeaderboard()
+        teams = synced.teams
+        players = synced.players
+        totalGoalsPlayers = synced.totalGoalsPlayers
+        dailyPlayers = synced.dailyPlayers
+        personalBest = synced.user.best
+        userTotalGoals = synced.user.totalGoals
+        userRank = synced.user.rank
+        userTotalGoalsRank = synced.user.totalGoalsRank
+        userDailyBest = synced.user.dailyBest
+        userDailyRank = synced.user.dailyRank
+        syncActiveMatchPair()
+        renderSidePanels()
+        goTotalGoalsEl.textContent = formatFullGoals(userTotalGoals)
+        goBestGameEl.textContent = `${personalBest}`
+        updateBottomHud(true)
+        goStatusMsgEl.textContent = ''
+      } catch {
+        goStatusMsgEl.textContent = err.message
+      }
     } else {
       goStatusMsgEl.textContent =
         err instanceof Error ? err.message : 'Unable to save score'
