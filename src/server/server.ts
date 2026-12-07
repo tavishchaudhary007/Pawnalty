@@ -96,6 +96,8 @@ class HttpError extends Error {
 const INELIGIBLE_SUBREDDIT_RE =
   /not found|404|403|forbidden|private|banned|quarantined|invalid subreddit|does not exist|suspended|no subreddit|permission|not_found|permission_denied|invalid_argument/i
 const PINNED_MISSING_RE = /not found|deleted|removed|404|does not exist/i
+const PERMISSION_DENIED_RE =
+  /permission not granted|permission_denied|unauthenticated|unauthorized|not_granted/i
 const PINNED_SCORE_THREAD_PROMPT =
   '⚽ Played Pawnalty? Drop your streak score in the replies below!'
 const pinnedCommentInflight = new Map<T3, Promise<T1>>()
@@ -616,12 +618,23 @@ async function routeShare(reqMsg: IncomingMessage): Promise<ShareScoreRsp> {
   // Per Reddit Developer Rules: custom commentary may be posted top-level on t3,
   // whereas generic score-only comments must reply to a single pinned comment.
   if (note) {
-    const comment = await reddit.submitComment({
-      id: t3,
-      text,
-      runAs: 'USER',
-    })
-    return {commentId: comment.id, text, replyTarget: 'post'}
+    try {
+      const comment = await reddit.submitComment({
+        id: t3,
+        text,
+        runAs: 'USER',
+      })
+      return {commentId: comment.id, text, replyTarget: 'post'}
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      if (PERMISSION_DENIED_RE.test(msg)) {
+        throw new HttpError(
+          403,
+          'Allow comment permission or reload the post to share your score.',
+        )
+      }
+      throw err
+    }
   }
 
   let pinnedCommentId = await ensurePinnedScoreComment(t3)
@@ -634,6 +647,12 @@ async function routeShare(reqMsg: IncomingMessage): Promise<ShareScoreRsp> {
     return {commentId: comment.id, text, replyTarget: 'pinned'}
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
+    if (PERMISSION_DENIED_RE.test(msg)) {
+      throw new HttpError(
+        403,
+        'Allow comment permission or reload the post to share your score.',
+      )
+    }
     if (!PINNED_MISSING_RE.test(msg)) {
       throw err
     }
@@ -657,7 +676,20 @@ async function routeSubscribe(): Promise<SubscribeSubredditRsp> {
     throw new HttpError(400, 'Missing subreddit context')
   }
 
-  await reddit.subscribeToCurrentSubreddit()
+  try {
+    await reddit.subscribeToCurrentSubreddit()
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (PERMISSION_DENIED_RE.test(msg)) {
+      console.warn(`subscribe permission not granted: ${msg}`)
+      throw new HttpError(
+        403,
+        'Allow subscribe permission or reload the post to subscribe.',
+      )
+    }
+    console.warn(`subscribe failed: ${msg}`)
+    throw new HttpError(502, 'Could not subscribe right now. Please try again.')
+  }
   await dbSetUserSubscribedSubreddit(subredditName, userId)
   return {subscribed: true, subredditName}
 }

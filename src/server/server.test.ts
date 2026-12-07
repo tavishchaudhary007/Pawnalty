@@ -1076,3 +1076,28 @@ test('POST /api/subreddit/subscribe calls reddit subscribeToCurrentSubreddit and
   })
   assert.equal(guestSub.status, 401)
 })
+
+test('POST /api/subreddit/subscribe maps missing permission to 403 instead of 500 without saving opt-in state', async () => {
+  const prevSubscribe = reddit.subscribeToCurrentSubreddit
+  reddit.subscribeToCurrentSubreddit = async () => {
+    throw new Error(
+      '2 UNKNOWN: permission not granted for [SUBSCRIBE_TO_SUBREDDIT]',
+    )
+  }
+
+  try {
+    const rsp = await fetch(`${serverURL}/${Endpoint.Subscribe}`, {
+      method: 'POST',
+    })
+    assert.equal(rsp.status, 403)
+    const err = (await rsp.json()) as ErrorRsp
+    assert.match(err.error, /permission/i)
+
+    const init = (await (
+      await fetch(`${serverURL}/${Endpoint.Init}`)
+    ).json()) as GameInitRsp
+    assert.equal(init.subscribedSubreddit, false)
+  } finally {
+    reddit.subscribeToCurrentSubreddit = prevSubscribe
+  }
+})

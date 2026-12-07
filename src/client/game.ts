@@ -1582,13 +1582,16 @@ async function handleSubscribeClick(ev: MouseEvent): Promise<void> {
     const allowed = await canRunAsUser(ev)
     if (!allowed) {
       updateSubscribeButton()
-      showToast('Allow permission to subscribe from your account.')
+      const msg = 'Allow permission to subscribe from your account.'
+      goStatusMsgEl.textContent = msg
+      showToast(msg)
       return
     }
     const rsp = await fetchSubscribeSubreddit()
     hasSubscribedSubreddit = rsp.subscribed
     const cleanName = rsp.subredditName.replace(/^r\//i, '')
     goSubscribeBtn.textContent = `Subscribed to r/${cleanName} ✓`
+    goStatusMsgEl.textContent = `Subscribed to r/${cleanName}!`
     showToast({
       text: `Subscribed to r/${cleanName}!`,
       appearance: 'success',
@@ -1597,6 +1600,7 @@ async function handleSubscribeClick(ev: MouseEvent): Promise<void> {
     updateSubscribeButton()
     const msg =
       err instanceof Error ? err.message : 'Unable to subscribe right now'
+    goStatusMsgEl.textContent = msg
     showToast(msg)
   } finally {
     isSubscribingSubreddit = false
