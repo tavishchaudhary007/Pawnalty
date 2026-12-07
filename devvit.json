@@ -31,8 +31,23 @@
         "description": "Create a Pawnalty shootout with 4 rival subreddits",
         "location": "subreddit",
         "endpoint": "/internal/on/menu/new-post"
+      },
+      {
+        "label": "Pawnalty: run matchmaking now",
+        "description": "Settle yesterday's League round and generate today's fixtures",
+        "forUserType": "moderator",
+        "location": "subreddit",
+        "endpoint": "/internal/on/menu/league-matchmaking"
       }
     ]
+  },
+  "scheduler": {
+    "tasks": {
+      "leagueDaily": {
+        "endpoint": "/internal/scheduler/league-daily",
+        "cron": "0 0 * * *"
+      }
+    }
   },
   "forms": {
     "createMatchForm": "/internal/on/form/create-match"

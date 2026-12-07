@@ -40,6 +40,61 @@ export type DogBreed =
 /** Original round crest motifs (no country flags). */
 export type CrestStyle = 'flame' | 'star' | 'crown' | 'diamond'
 
+/** Minimum goal target for Ghost League fixtures. */
+export const GHOST_MIN_TARGET = 10
+
+/** Number of days in a weekly Monday–Sunday League season. */
+export const LEAGUE_SEASON_DAYS = 7
+
+/** Number of top teams shown in the League table before appending your team row. */
+export const LEAGUE_TABLE_LIMIT = 10
+
+export type PlayMode = 'classic' | 'league'
+
+export type LeagueTeamRecord = {
+  p: number
+  w: number
+  d: number
+  l: number
+  gf: number
+  ga: number
+  pts: number
+}
+
+export type LeagueStandingRow = LeagueTeamRecord & {
+  rank: number
+  gd: number
+  team: TeamConfig
+}
+
+export type LeagueFixture = {
+  dayKey: string
+  isGhost: boolean
+  yourTeam: TeamConfig
+  yourGoals: number
+  opponentTeam: TeamConfig | null
+  opponentGoals: number
+  ghostTarget: number | null
+}
+
+export type HallOfFameEntry = {
+  rank: number
+  team: TeamConfig
+  titles: number
+}
+
+export type LeagueSnapshot = {
+  season: number
+  dayOfWeek: number
+  dayKey: string
+  secondsToFullTime: number
+  remainingFixtures: number
+  fixture: LeagueFixture | null
+  standings: LeagueStandingRow[]
+  userTeamRow: LeagueStandingRow | null
+  hallOfFame: HallOfFameEntry[]
+}
+
 /** Team visual & identity config. */
 export type TeamConfig = {
   id: string
@@ -118,6 +173,7 @@ export type GameInitRsp = {
   postTitle: string
   subredditName?: string | null
   subscribedSubreddit?: boolean
+  league?: LeagueSnapshot
   updatedAtMs: number
 }
 
@@ -175,6 +231,7 @@ export type SubmitScoreRsp = {
   players: LeaderboardEntry[]
   totalGoalsPlayers: LeaderboardEntry[]
   dailyPlayers: LeaderboardEntry[]
+  league?: LeagueSnapshot
   updatedAtMs: number
 }
 
@@ -185,6 +242,7 @@ export type LeaderboardRsp = {
   totalGoalsPlayers: LeaderboardEntry[]
   dailyPlayers: LeaderboardEntry[]
   user: UserSummary
+  league?: LeagueSnapshot
   updatedAtMs: number
 }
 
@@ -433,6 +491,7 @@ export const Endpoint = {
   OnPostDelete: 'internal/on/post/delete',
   OnCommentDelete: 'internal/on/comment/delete',
   OnMenuNewPost: 'internal/on/menu/new-post',
+  OnSchedulerLeagueDaily: 'internal/scheduler/league-daily',
   OnFormCreateMatch: 'internal/on/form/create-match',
 } as const
 
@@ -450,5 +509,6 @@ export const EndpointMethod = {
   [Endpoint.OnPostDelete]: 'POST',
   [Endpoint.OnCommentDelete]: 'POST',
   [Endpoint.OnMenuNewPost]: 'POST',
+  [Endpoint.OnSchedulerLeagueDaily]: 'POST',
   [Endpoint.OnFormCreateMatch]: 'POST',
 } as const satisfies {[endpoint: string]: 'GET' | 'POST'}

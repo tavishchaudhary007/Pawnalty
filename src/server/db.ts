@@ -5,8 +5,14 @@ import {
   computeMinimumRunDurationMs,
   DAILY_TOP_PLAYERS_LIMIT,
   DEFAULT_TEAMS,
+  type HallOfFameEntry,
+  LEAGUE_TABLE_LIMIT,
   type LeaderboardEntry,
   type LeaderboardRsp,
+  type LeagueFixture,
+  type LeagueSnapshot,
+  type LeagueStandingRow,
+  type LeagueTeamRecord,
   normalizeSubredditInput,
   type PickedTeam,
   PRESET_SUGGESTED_SUBREDDITS,
@@ -19,6 +25,16 @@ import {
   type TeamSuggestion,
   TOP_PLAYERS_LIMIT,
 } from '../shared/api.ts'
+import {
+  buildDailyFixtures,
+  encodeGhostOpponent,
+  getLeagueCalendar,
+  getUtcDayKey,
+  parseGhostTarget,
+  parseTeamRecord,
+  settleDayFixtures,
+  sortLeagueStandings,
+} from './league.ts'
 
 function teamsConfigKey(t3: T3): string {
   return `post:${t3}:teams`
@@ -158,6 +174,30 @@ const TEAM_MEMBERS_KEY = 'teams:members'
 const TEAM_META_KEY = 'teams:meta'
 const TEAM_MEMBER_ACTIVITY_KEY = 'teams:member_activity'
 const TEAM_PRUNE_AT_KEY = 'teams:prune_at'
+const TEAM_LIFETIME_GOALS_KEY = 'teams:lifetime_goals'
+const LEAGUE_ACTIVE_TEAMS_KEY = 'league:active_teams'
+const HALL_OF_FAME_KEY = 'halloffame'
+const LEAGUE_SETTLE_LOCKS_KEY = 'league:settle_locks'
+const LEAGUE_FIXTURE_LOCKS_KEY = 'league:fixture_locks'
+const LEAGUE_SEASON_SETTLED_KEY = 'league:season_settled'
+const LEAGUE_SIM_OFFSET_KEY = 'league:sim_offset_days'
+const LEAGUE_ACTIVE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
+
+function fixturesKey(dayKey: string): string {
+  return `fixtures:${dayKey}`
+}
+
+function matchKey(dayKey: string): string {
+  return `match:${dayKey}`
+}
+
+function leagueSeasonKey(season: number): string {
+  return `league:${season}`
+}
+
+function resultsKey(dayKey: string): string {
+  return `results:${dayKey}`
+}
 
 type StoredTeamMeta = {
   name: string
@@ -662,6 +702,7 @@ export async function dbSetUserPickedTeam(
       iconUrl: pickedTeam.iconUrl,
     }
 
+    const effectiveNowMs = await dbGetEffectiveNowMs(nowMs)
     const tasks: Promise<unknown>[] = [
       redis
         .set(userPickedTeamKey(userId), JSON.stringify(pickedTeam))
@@ -673,6 +714,10 @@ export async function dbSetUserPickedTeam(
       redis.hSet(userActivityKey(t3), {[username]: `${nowMs}`}),
       redis.hSet(TEAM_MEMBER_ACTIVITY_KEY, {
         [userId]: `${pickedTeam.slug}|${nowMs}`,
+      }),
+      redis.zAdd(LEAGUE_ACTIVE_TEAMS_KEY, {
+        member: pickedTeam.slug,
+        score: effectiveNowMs,
       }),
     ]
 
@@ -787,9 +832,34 @@ export async function dbResolveTeam(
   return buildTeamVisuals(slug, meta?.name, meta?.iconUrl ?? null)
 }
 
+export async function dbGetEffectiveNowMs(
+  baseNowMs = Date.now(),
+): Promise<number> {
+  const offsetRaw = await redis.get(LEAGUE_SIM_OFFSET_KEY)
+  const offsetDays = Math.max(0, Math.floor(Number(offsetRaw) || 0))
+  return baseNowMs + offsetDays * 86_400_000
+}
+
+async function ensureMidDayGhostFixture(
+  dayKey: string,
+  yesterdayKey: string,
+  teamId: string,
+): Promise<void> {
+  const existing = await redis.hGet(fixturesKey(dayKey), teamId)
+  if (existing) return
+  const yesterdayGoals =
+    (await redis.zScore(matchKey(yesterdayKey), teamId)) ?? 0
+  await redis.hSetNX(
+    fixturesKey(dayKey),
+    teamId,
+    encodeGhostOpponent(yesterdayGoals),
+  )
+}
+
 /**
  * Adds a completed shootout streak to the team total and user career total,
- * and updates personal best, total goals, and daily best sorted sets.
+ * updates personal/daily leaderboards, and increments today's League match score
+ * plus team lifetime goals inside the same Redis write batch.
  */
 export async function dbRecordScore(
   t3: T3,
@@ -804,8 +874,10 @@ export async function dbRecordScore(
   isNewBest: boolean
   teamTotal: number
 }> {
-  const dayKey = utcDayKey(nowMs)
-  const todayKey = dailyBestKey(t3, dayKey)
+  const effectiveNowMs = await dbGetEffectiveNowMs(nowMs)
+  const calendar = getLeagueCalendar(effectiveNowMs)
+  const dayKey = calendar.dayKey
+  const todayKey = dailyBestKey(t3, utcDayKey(nowMs))
   const [teamTotal, userTotalGoals, prevBest, prevDailyBest] =
     await Promise.all([
       redis.hIncrBy(teamTotalsKey(t3), teamId, streak),
@@ -814,7 +886,13 @@ export async function dbRecordScore(
       redis.zScore(todayKey, username),
       redis.hSet(userTeamsKey(t3), {[username]: teamId}),
       redis.hSet(userActivityKey(t3), {[username]: `${nowMs}`}),
-      redis.hSet(dailyDatesKey(t3), {[dayKey]: '1'}),
+      redis.hSet(dailyDatesKey(t3), {[utcDayKey(nowMs)]: '1'}),
+      redis.zIncrBy(matchKey(dayKey), teamId, streak),
+      redis.zIncrBy(TEAM_LIFETIME_GOALS_KEY, teamId, streak),
+      redis.zAdd(LEAGUE_ACTIVE_TEAMS_KEY, {
+        member: teamId,
+        score: effectiveNowMs,
+      }),
     ])
 
   const isNewBest = prevBest === undefined || streak > prevBest
@@ -827,6 +905,7 @@ export async function dbRecordScore(
       score: userTotalGoals,
     }),
     redis.expire(dailyDatesKey(t3), DAILY_BEST_TTL_SEC),
+    ensureMidDayGhostFixture(dayKey, calendar.yesterdayKey, teamId),
   ]
   if (userId) {
     zsetWrites.push(
@@ -1038,5 +1117,401 @@ export async function dbGetLeaderboard(
       dailyRank: dailySlice.userRank,
     },
     updatedAtMs: Date.now(),
+  }
+}
+
+async function resolveTeamConfigs(
+  slugs: readonly string[],
+  pickedTeam?: PickedTeam | null,
+): Promise<Map<string, TeamConfig>> {
+  const uniqueSlugs = [...new Set(slugs.filter(Boolean))]
+  const metaRaw = await readHashFields(TEAM_META_KEY, uniqueSlugs)
+  const out = new Map<string, TeamConfig>()
+  for (let i = 0; i < uniqueSlugs.length; i++) {
+    const slug = uniqueSlugs[i]
+    if (!slug) continue
+    const meta = parseTeamMeta(metaRaw[i])
+    const presetDefault = DEFAULT_TEAMS.find(t => t.id === slug)
+    const displayName =
+      pickedTeam && pickedTeam.slug === slug
+        ? pickedTeam.name
+        : (meta?.name ?? presetDefault?.name)
+    const iconUrl =
+      pickedTeam && pickedTeam.slug === slug
+        ? (pickedTeam.iconUrl ?? meta?.iconUrl ?? null)
+        : (meta?.iconUrl ?? null)
+    out.set(slug, buildTeamVisuals(slug, displayName, iconUrl))
+  }
+  return out
+}
+
+async function settleDayIdempotently(
+  dayKey: string,
+  season: number,
+  dayOfWeek: number,
+): Promise<{settledCount: number; seasonChampion: string | null}> {
+  const [fixtures, locked] = await Promise.all([
+    redis.hGetAll(fixturesKey(dayKey)),
+    redis.hSetNX(LEAGUE_SETTLE_LOCKS_KEY, dayKey, '1'),
+  ])
+  if (locked !== 1) {
+    return {settledCount: 0, seasonChampion: null}
+  }
+
+  const fixtureEntries = Object.keys(fixtures)
+  let settledCount = 0
+  let seasonChampion: string | null = null
+  const tableKey = leagueSeasonKey(season)
+
+  if (fixtureEntries.length > 0) {
+    const [dayScoreRows, existingTableRaw] = await Promise.all([
+      redis.zRange(matchKey(dayKey), 0, -1, {by: 'rank'}),
+      redis.hGetAll(tableKey),
+    ])
+
+    const dayScores = new Map<string, number>(
+      dayScoreRows.map(r => [r.member, Math.max(0, Math.round(r.score))]),
+    )
+    const existingRecords = new Map<string, LeagueTeamRecord>(
+      Object.entries(existingTableRaw).map(([slug, raw]) => [
+        slug,
+        parseTeamRecord(raw),
+      ]),
+    )
+
+    const {updatedRecords, settledMatches} = settleDayFixtures(
+      dayKey,
+      fixtures,
+      dayScores,
+      existingRecords,
+    )
+    settledCount = settledMatches.length
+
+    const tableHashWrite: Record<string, string> = {}
+    for (const [slug, rec] of updatedRecords) {
+      tableHashWrite[slug] = JSON.stringify(rec)
+    }
+
+    const resultHashWrite: Record<string, string> = {}
+    for (let i = 0; i < settledMatches.length; i++) {
+      const m = settledMatches[i]
+      if (!m) continue
+      resultHashWrite[`${m.home}_vs_${m.away}`] = JSON.stringify(m)
+    }
+
+    const writes: Promise<unknown>[] = []
+    if (Object.keys(tableHashWrite).length > 0) {
+      writes.push(redis.hSet(tableKey, tableHashWrite))
+    }
+    if (Object.keys(resultHashWrite).length > 0) {
+      writes.push(redis.hSet(resultsKey(dayKey), resultHashWrite))
+    }
+    await Promise.all(writes)
+  }
+
+  if (dayOfWeek === 7) {
+    const seasonClaim = await redis.hSetNX(
+      LEAGUE_SEASON_SETTLED_KEY,
+      `${season}`,
+      'pending',
+    )
+    if (seasonClaim === 1) {
+      const finalTableRaw = await redis.hGetAll(tableKey)
+      const ranked = sortLeagueStandings(
+        Object.entries(finalTableRaw).map(([slug, raw]) => ({
+          slug,
+          ...parseTeamRecord(raw),
+        })),
+      )
+      const champion = ranked[0]?.slug ?? null
+      if (champion) {
+        seasonChampion = champion
+        await Promise.all([
+          redis.zIncrBy(HALL_OF_FAME_KEY, champion, 1),
+          redis.hSet(LEAGUE_SEASON_SETTLED_KEY, {[`${season}`]: champion}),
+        ])
+      } else {
+        await redis.hSet(LEAGUE_SEASON_SETTLED_KEY, {[`${season}`]: ''})
+      }
+    }
+  }
+
+  return {settledCount, seasonChampion}
+}
+
+async function generateFixturesIdempotently(
+  dayKey: string,
+  yesterdayKey: string,
+  effectiveNowMs: number,
+  t3?: T3,
+): Promise<number> {
+  const locked = await redis.hSetNX(LEAGUE_FIXTURE_LOCKS_KEY, dayKey, '1')
+  if (locked !== 1) {
+    return Object.keys(await redis.hGetAll(fixturesKey(dayKey))).length
+  }
+
+  const cutoffMs = effectiveNowMs - LEAGUE_ACTIVE_WINDOW_MS
+  const [
+    activeRows,
+    memberRows,
+    yesterdayScoreRows,
+    yesterdayFixtures,
+    lifetimeRows,
+    postTotalsRaw,
+  ] = await Promise.all([
+    redis.zRange(LEAGUE_ACTIVE_TEAMS_KEY, 0, -1, {by: 'rank', reverse: true}),
+    redis.zRange(TEAM_MEMBERS_KEY, 0, -1, {by: 'rank', reverse: true}),
+    redis.zRange(matchKey(yesterdayKey), 0, -1, {by: 'rank'}),
+    redis.hGetAll(fixturesKey(yesterdayKey)),
+    redis.zRange(TEAM_LIFETIME_GOALS_KEY, 0, -1, {by: 'rank', reverse: true}),
+    t3
+      ? redis.hGetAll(teamTotalsKey(t3))
+      : Promise.resolve<Record<string, string>>({}),
+  ])
+
+  const activeSet = new Set<string>()
+  for (const row of activeRows) {
+    if (row.score >= cutoffMs) activeSet.add(row.member)
+  }
+  for (const row of memberRows) {
+    if (row.score > 0) activeSet.add(row.member)
+  }
+  for (const row of yesterdayScoreRows) {
+    if (row.score > 0) activeSet.add(row.member)
+  }
+  for (const slug of Object.keys(postTotalsRaw)) {
+    if ((Number(postTotalsRaw[slug] ?? 0) || 0) > 0) activeSet.add(slug)
+  }
+
+  const yesterdayMap = new Map(
+    yesterdayScoreRows.map(r => [r.member, Math.max(0, Math.round(r.score))]),
+  )
+  const lifetimeMap = new Map(
+    lifetimeRows.map(r => [r.member, Math.max(0, Math.round(r.score))]),
+  )
+
+  const candidates = [...activeSet].map(slug => {
+    const postFallback = Math.max(0, Number(postTotalsRaw[slug] ?? 0) || 0)
+    const rawLastOpp = yesterdayFixtures[slug]
+    const lastOpponent =
+      rawLastOpp && parseGhostTarget(rawLastOpp) === null ? rawLastOpp : null
+    return {
+      slug,
+      yesterdayGoals: yesterdayMap.get(slug) ?? 0,
+      lifetimeGoals: Math.max(lifetimeMap.get(slug) ?? 0, postFallback),
+      lastOpponent,
+    }
+  })
+
+  const fixtures = buildDailyFixtures(candidates)
+  const count = Object.keys(fixtures).length
+  if (count > 0) {
+    await redis.hSet(fixturesKey(dayKey), fixtures)
+  }
+  return count
+}
+
+export type RunMatchmakingResult = {
+  settledDayKey: string
+  settledCount: number
+  seasonChampion: string | null
+  fixturesDayKey: string
+  fixtureTeamsCount: number
+  season: number
+  dayOfWeek: number
+}
+
+/**
+ * Runs League daily settlement for yesterday and generates today's fixtures.
+ * Manual mode advances a simulated day counter whenever today already has fixtures
+ * so moderators can verify consecutive matchdays & draws cleanly in testing.
+ */
+export async function dbRunLeagueMatchmaking(
+  mode: 'cron' | 'manual',
+  baseNowMs = Date.now(),
+  t3?: T3,
+): Promise<RunMatchmakingResult> {
+  if (mode === 'manual') {
+    const currentEffectiveMs = await dbGetEffectiveNowMs(baseNowMs)
+    const currentDayKey = getUtcDayKey(currentEffectiveMs)
+    const existingFixtures = await redis.hGetAll(fixturesKey(currentDayKey))
+    if (Object.keys(existingFixtures).length > 0) {
+      await redis.incrBy(LEAGUE_SIM_OFFSET_KEY, 1)
+    }
+  }
+
+  const effectiveNowMs = await dbGetEffectiveNowMs(baseNowMs)
+  const cal = getLeagueCalendar(effectiveNowMs)
+
+  const {settledCount, seasonChampion} = await settleDayIdempotently(
+    cal.yesterdayKey,
+    cal.yesterdaySeason,
+    cal.yesterdayDayOfWeek,
+  )
+  const fixtureTeamsCount = await generateFixturesIdempotently(
+    cal.dayKey,
+    cal.yesterdayKey,
+    effectiveNowMs,
+    t3,
+  )
+
+  return {
+    settledDayKey: cal.yesterdayKey,
+    settledCount,
+    seasonChampion,
+    fixturesDayKey: cal.dayKey,
+    fixtureTeamsCount,
+    season: cal.season,
+    dayOfWeek: cal.dayOfWeek,
+  }
+}
+
+/**
+ * Returns the live League snapshot: season clock, user team's today fixture,
+ * top-10 season table (+ user's row if outside top 10), and Hall of Fame.
+ */
+export async function dbGetLeagueSnapshot(
+  selectedTeamId: string | null,
+  baseNowMs = Date.now(),
+  pickedTeam?: PickedTeam | null,
+  t3?: T3,
+): Promise<LeagueSnapshot> {
+  const effectiveNowMs = await dbGetEffectiveNowMs(baseNowMs)
+  const cal = getLeagueCalendar(effectiveNowMs)
+
+  let [fixturesRaw, dayScoreRows, tableRaw, hofRows] = await Promise.all([
+    redis.hGetAll(fixturesKey(cal.dayKey)),
+    redis.zRange(matchKey(cal.dayKey), 0, -1, {by: 'rank'}),
+    redis.hGetAll(leagueSeasonKey(cal.season)),
+    redis.zRange(HALL_OF_FAME_KEY, 0, 19, {by: 'rank', reverse: true}),
+  ])
+
+  if (Object.keys(fixturesRaw).length === 0) {
+    await generateFixturesIdempotently(
+      cal.dayKey,
+      cal.yesterdayKey,
+      effectiveNowMs,
+      t3,
+    )
+    fixturesRaw = await redis.hGetAll(fixturesKey(cal.dayKey))
+  }
+
+  if (selectedTeamId && !fixturesRaw[selectedTeamId]) {
+    await ensureMidDayGhostFixture(cal.dayKey, cal.yesterdayKey, selectedTeamId)
+    fixturesRaw = await redis.hGetAll(fixturesKey(cal.dayKey))
+  }
+
+  const dayScores = new Map(
+    dayScoreRows.map(r => [r.member, Math.max(0, Math.round(r.score))]),
+  )
+
+  const rankedRaw = sortLeagueStandings(
+    Object.entries(tableRaw).map(([slug, raw]) => ({
+      slug,
+      ...parseTeamRecord(raw),
+    })),
+  )
+
+  const opponentSlugRaw = selectedTeamId
+    ? fixturesRaw[selectedTeamId]
+    : undefined
+  const ghostTarget = parseGhostTarget(opponentSlugRaw)
+  const opponentSlug =
+    opponentSlugRaw && ghostTarget === null ? opponentSlugRaw : null
+
+  const slugsNeeded: string[] = []
+  if (selectedTeamId) slugsNeeded.push(selectedTeamId)
+  if (opponentSlug) slugsNeeded.push(opponentSlug)
+  for (let i = 0; i < Math.min(LEAGUE_TABLE_LIMIT, rankedRaw.length); i++) {
+    const r = rankedRaw[i]
+    if (r) slugsNeeded.push(r.slug)
+  }
+  for (const h of hofRows) {
+    if (h.score > 0) slugsNeeded.push(h.member)
+  }
+
+  const teamConfigs = await resolveTeamConfigs(slugsNeeded, pickedTeam)
+
+  const topStandings: LeagueStandingRow[] = []
+  let userTeamRow: LeagueStandingRow | null = null
+
+  rankedRaw.forEach((row, idx) => {
+    const team =
+      teamConfigs.get(row.slug) ?? buildTeamVisuals(row.slug, undefined, null)
+    const standingRow: LeagueStandingRow = {
+      rank: idx + 1,
+      p: row.p,
+      w: row.w,
+      d: row.d,
+      l: row.l,
+      gf: row.gf,
+      ga: row.ga,
+      gd: row.gf - row.ga,
+      pts: row.pts,
+      team,
+    }
+    if (idx < LEAGUE_TABLE_LIMIT) {
+      topStandings.push(standingRow)
+    }
+    if (selectedTeamId && row.slug === selectedTeamId) {
+      userTeamRow = standingRow
+    }
+  })
+
+  let fixture: LeagueFixture | null = null
+  if (selectedTeamId && opponentSlugRaw) {
+    const yourTeam =
+      teamConfigs.get(selectedTeamId) ??
+      buildTeamVisuals(selectedTeamId, pickedTeam?.name, pickedTeam?.iconUrl)
+    const yourGoals = dayScores.get(selectedTeamId) ?? 0
+    if (ghostTarget !== null) {
+      fixture = {
+        dayKey: cal.dayKey,
+        isGhost: true,
+        yourTeam,
+        yourGoals,
+        opponentTeam: null,
+        opponentGoals: ghostTarget,
+        ghostTarget,
+      }
+    } else if (opponentSlug) {
+      const opponentTeam =
+        teamConfigs.get(opponentSlug) ??
+        buildTeamVisuals(opponentSlug, undefined, null)
+      fixture = {
+        dayKey: cal.dayKey,
+        isGhost: false,
+        yourTeam,
+        yourGoals,
+        opponentTeam,
+        opponentGoals: dayScores.get(opponentSlug) ?? 0,
+        ghostTarget: null,
+      }
+    }
+  }
+
+  const hallOfFame: HallOfFameEntry[] = []
+  hofRows.forEach(row => {
+    const titles = Math.round(row.score)
+    if (titles <= 0) return
+    hallOfFame.push({
+      rank: hallOfFame.length + 1,
+      team:
+        teamConfigs.get(row.member) ??
+        buildTeamVisuals(row.member, undefined, null),
+      titles,
+    })
+  })
+
+  return {
+    season: cal.season,
+    dayOfWeek: cal.dayOfWeek,
+    dayKey: cal.dayKey,
+    secondsToFullTime: cal.secondsToFullTime,
+    remainingFixtures: cal.remainingFixtures,
+    fixture,
+    standings: topStandings,
+    userTeamRow,
+    hallOfFame,
   }
 }

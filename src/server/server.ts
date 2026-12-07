@@ -55,6 +55,7 @@ import {
   dbIssueRunToken,
   dbRecordScore,
   dbResolveTeam,
+  dbRunLeagueMatchmaking,
   dbSavePostMeta,
   dbSetCachedSubredditLookup,
   dbSetPinnedCommentId,
@@ -221,6 +222,9 @@ async function route(
         break
       case Endpoint.OnMenuNewPost:
         rsp = routeMenuNewPost()
+        break
+      case Endpoint.OnSchedulerLeagueDaily:
+        rsp = await routeSchedulerLeagueDaily()
         break
       case Endpoint.OnFormCreateMatch:
         rsp = await routeFormCreateMatch(reqMsg)
@@ -727,6 +731,11 @@ async function routeCommentDelete(
   ) {
     await dbHandleCommentDeleted(payload.postId, payload.commentId)
   }
+  return {}
+}
+
+async function routeSchedulerLeagueDaily(): Promise<TriggerResponse> {
+  await dbRunLeagueMatchmaking('cron', Date.now(), context.postId)
   return {}
 }
 
