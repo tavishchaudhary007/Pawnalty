@@ -2,6 +2,13 @@ import {context, getWebViewMode, requestExpandedMode} from '@devvit/web/client'
 import {MUTE_STORAGE_KEY, SoundEffects} from './game/audio.ts'
 import {drawFourPointSparkle, OUTLINE_NAVY, traceStar} from './game/crests.ts'
 import {drawBannerHorizontalDiveDog} from './game/dogs.ts'
+import {
+  BANNER_BOKEH_CIRCLES,
+  type BannerStaticCache,
+  drawBannerSky,
+  drawBannerStandsAndTurf,
+  getOrBuildBannerStaticCache,
+} from './splash_layers.ts'
 
 const bannerShell = document.getElementById('banner-shell') as HTMLElement
 const bannerCard = document.getElementById('banner-card') as HTMLButtonElement
@@ -19,15 +26,6 @@ const ctx = canvas.getContext('2d')
 const audio = new SoundEffects()
 
 const LOGO_WORD = 'PAWNALTY'
-const BOKEH_CIRCLES = [
-  {nx: 0.08, ny: 0.34, r: 22, color: 'rgba(255, 248, 225, 0.45)'},
-  {nx: 0.21, ny: 0.62, r: 28, color: 'rgba(251, 191, 36, 0.32)'},
-  {nx: 0.35, ny: 0.22, r: 18, color: 'rgba(254, 215, 170, 0.4)'},
-  {nx: 0.49, ny: 0.66, r: 24, color: 'rgba(253, 186, 116, 0.34)'},
-  {nx: 0.64, ny: 0.26, r: 26, color: 'rgba(255, 243, 205, 0.42)'},
-  {nx: 0.79, ny: 0.65, r: 30, color: 'rgba(251, 146, 60, 0.28)'},
-  {nx: 0.9, ny: 0.24, r: 22, color: 'rgba(255, 237, 213, 0.44)'},
-]
 
 type DiagonalStar = {
   kind: 'star5' | 'sparkle4' | 'dot'
@@ -90,6 +88,9 @@ let rafId: number | null = null
 let resizeDebounceId: number | null = null
 let hiddenStartedMs = 0
 let totalHiddenMs = 0
+let viewportVisible = true
+let bannerStaticCache: BannerStaticCache | null = null
+let viewportObserver: IntersectionObserver | null = null
 
 function updateMuteIcon(): void {
   const muted = audio.isMuted()
@@ -184,12 +185,36 @@ function init(): void {
     if (!bannerShell.classList.contains('hidden')) {
       audio.syncMutedFromStorage()
       updateMuteIcon()
-      startRenderLoop()
+      if (viewportVisible) {
+        startRenderLoop()
+      }
       if (!audio.isMuted()) {
         void audio.playOpeningScreen(false, true)
       }
     }
   })
+
+  if (typeof IntersectionObserver === 'function') {
+    viewportObserver = new IntersectionObserver(
+      entries => {
+        const entry = entries[0]
+        if (!entry) return
+        const nextVisible = entry.isIntersecting || entry.intersectionRatio > 0
+        if (nextVisible === viewportVisible) return
+        viewportVisible = nextVisible
+        if (!viewportVisible) {
+          stopRenderLoop()
+        } else if (
+          !document.hidden &&
+          !bannerShell.classList.contains('hidden')
+        ) {
+          startRenderLoop()
+        }
+      },
+      {threshold: 0.01},
+    )
+    viewportObserver.observe(bannerShell)
+  }
 
   window.addEventListener('storage', ev => {
     if (ev.key !== MUTE_STORAGE_KEY) return
@@ -249,7 +274,7 @@ function resizeCanvas(): void {
 }
 
 function startRenderLoop(): void {
-  if (rafId !== null || document.hidden) return
+  if (rafId !== null || document.hidden || !viewportVisible) return
   const render = (now: number) => {
     drawBanner((now - startTime - totalHiddenMs) / 1000)
     rafId = requestAnimationFrame(render)
@@ -271,93 +296,50 @@ function drawBanner(elapsedSec: number): void {
   const h = canvas.height / dpr
   if (w <= 0 || h <= 0) return
 
+  bannerStaticCache = getOrBuildBannerStaticCache(
+    bannerStaticCache,
+    canvas.width,
+    canvas.height,
+    w,
+    h,
+    dpr,
+  )
+
   ctx.save()
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
-  // 1. Vertical mint-to-warm-yellow gradient background.
-  const bg = ctx.createLinearGradient(0, 0, 0, h)
-  bg.addColorStop(0, '#96f0b9')
-  bg.addColorStop(0.58, '#c8ea83')
-  bg.addColorStop(1, '#ffe36e')
-  ctx.fillStyle = bg
-  ctx.fillRect(0, 0, w, h)
-
-  // 2. Blurred bokeh crowd (cream, tan, orange) & warm lower stadium stands band.
-  ctx.save()
-  ctx.filter = 'blur(7px)'
-  for (const b of BOKEH_CIRCLES) {
-    const floatY = Math.sin(elapsedSec * 1.4 + b.nx * 9) * 3.5
-    ctx.fillStyle = b.color
-    ctx.beginPath()
-    ctx.arc(b.nx * w, b.ny * h + floatY, b.r * (h / 300), 0, Math.PI * 2)
-    ctx.fill()
-  }
-  ctx.restore()
-
-  // Stadium stands curve & flat pitch band at bottom (matching reference #2).
-  ctx.save()
-  ctx.beginPath()
-  ctx.moveTo(0, h * 0.48)
-  ctx.quadraticCurveTo(w * 0.52, h * 0.62, w, h * 0.52)
-  ctx.lineTo(w, h * 0.79)
-  ctx.lineTo(0, h * 0.79)
-  ctx.closePath()
-  ctx.fillStyle = '#e7c63a'
-  ctx.fill()
-  ctx.clip()
-
-  // Subtle orange left-corner stand wedge (reference #2).
-  ctx.fillStyle = '#df8040'
-  ctx.beginPath()
-  ctx.moveTo(0, h * 0.47)
-  ctx.lineTo(w * 0.13, h * 0.79)
-  ctx.lineTo(0, h * 0.79)
-  ctx.closePath()
-  ctx.fill()
-
-  ctx.strokeStyle = 'rgba(255, 248, 224, 0.55)'
-  ctx.lineWidth = 1.5
-  ctx.beginPath()
-  ctx.moveTo(0, h * 0.47)
-  ctx.lineTo(w * 0.13, h * 0.79)
-  ctx.stroke()
-
-  // Faint dotted spectator/seat rows curving gently across the golden stands.
-  ctx.fillStyle = 'rgba(202, 148, 22, 0.42)'
-  for (let row = 0; row < 5; row++) {
-    const baseY = h * (0.58 + row * 0.04)
-    const count = 34
-    for (let c = 0; c < count; c++) {
-      const t = c / (count - 1)
-      const sx = t * w
-      const sag = Math.sin(t * Math.PI) * h * 0.03
+  if (bannerStaticCache) {
+    // Blit pre-rendered sky, pre-blurred bokeh sprites, and cached stands/turf
+    // so animated frames avoid per-frame ctx.filter blur and 170 spectator arcs.
+    ctx.drawImage(bannerStaticCache.skyCanvas, 0, 0, w, h)
+    for (let i = 0; i < BANNER_BOKEH_CIRCLES.length; i++) {
+      const b = BANNER_BOKEH_CIRCLES[i]
+      const sprite = bannerStaticCache.bokehSprites[i]
+      if (!b || !sprite) continue
+      const floatY = Math.sin(elapsedSec * 1.4 + b.nx * 9) * 3.5
+      ctx.drawImage(
+        sprite.canvas,
+        b.nx * w - sprite.halfCss,
+        b.ny * h + floatY - sprite.halfCss,
+        sprite.logicalSize,
+        sprite.logicalSize,
+      )
+    }
+    ctx.drawImage(bannerStaticCache.standsTurfCanvas, 0, 0, w, h)
+  } else {
+    drawBannerSky(ctx, w, h)
+    ctx.save()
+    ctx.filter = 'blur(7px)'
+    for (const b of BANNER_BOKEH_CIRCLES) {
+      const floatY = Math.sin(elapsedSec * 1.4 + b.nx * 9) * 3.5
+      ctx.fillStyle = b.color
       ctx.beginPath()
-      ctx.arc(sx, baseY + sag, 2.2, 0, Math.PI * 2)
+      ctx.arc(b.nx * w, b.ny * h + floatY, b.r * (h / 300), 0, Math.PI * 2)
       ctx.fill()
     }
+    ctx.restore()
+    drawBannerStandsAndTurf(ctx, w, h)
   }
-
-  // Thin pale pitchside barrier line near bottom of stands.
-  ctx.strokeStyle = 'rgba(255, 250, 226, 0.5)'
-  ctx.lineWidth = 1.5
-  ctx.beginPath()
-  ctx.moveTo(0, h * 0.755)
-  ctx.lineTo(w, h * 0.755)
-  ctx.stroke()
-  ctx.restore()
-
-  ctx.fillStyle = '#739c11'
-  ctx.fillRect(0, h * 0.78, w, h * 0.22)
-
-  // Crisp angled dark-green corner turf shadow on bottom-left.
-  ctx.fillStyle = '#487607'
-  ctx.beginPath()
-  ctx.moveTo(0, h * 0.78)
-  ctx.lineTo(w * 0.1, h * 0.78)
-  ctx.lineTo(w * 0.22, h)
-  ctx.lineTo(0, h)
-  ctx.closePath()
-  ctx.fill()
 
   // 3. Soft diagonal golden light rays gliding top-right -> bottom-left behind the diving keeper.
   ctx.save()
@@ -586,7 +568,13 @@ function easeOutBack(t: number): number {
 
 window.addEventListener('beforeunload', () => {
   audio.stopOpeningScreen()
-  if (rafId !== null) cancelAnimationFrame(rafId)
+  stopRenderLoop()
+  if (resizeDebounceId !== null) {
+    window.clearTimeout(resizeDebounceId)
+    resizeDebounceId = null
+  }
+  viewportObserver?.disconnect()
+  viewportObserver = null
 })
 
 init()

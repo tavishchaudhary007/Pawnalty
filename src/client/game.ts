@@ -318,6 +318,13 @@ let lookupAbortController: AbortController | null = null
 let pendingCandidate: LookupCandidate | null = null
 let lastLookupQuery = ''
 let isSavingTeam = false
+let lastSidePanelsVisible =
+  typeof window !== 'undefined' ? window.innerWidth >= 900 : false
+let stageResizeObserver: ResizeObserver | null = null
+
+function areSidePanelsVisible(): boolean {
+  return typeof window !== 'undefined' && window.innerWidth >= 900
+}
 
 function clearPendingGoalHud(): void {
   if (pendingGoalHudId !== null) {
@@ -363,18 +370,25 @@ async function init(): Promise<void> {
       resizeMenuHeaderCanvas()
       resizePickerCanvas()
       scheduleStadiumBackdropRender()
+      const sideVisible = areSidePanelsVisible()
+      if (sideVisible !== lastSidePanelsVisible) {
+        lastSidePanelsVisible = sideVisible
+        if (sideVisible) {
+          renderSidePanels()
+        }
+      }
     }, 80)
   }
 
   window.addEventListener('resize', scheduleDebouncedResizes)
 
   if (typeof ResizeObserver === 'function') {
-    const ro = new ResizeObserver(scheduleDebouncedResizes)
-    ro.observe(pitchCanvas)
-    ro.observe(menuHeaderCanvas)
-    ro.observe(pickerBgCanvas)
-    ro.observe(appShellEl)
-    ro.observe(stageFrameEl)
+    stageResizeObserver = new ResizeObserver(scheduleDebouncedResizes)
+    stageResizeObserver.observe(pitchCanvas)
+    stageResizeObserver.observe(menuHeaderCanvas)
+    stageResizeObserver.observe(pickerBgCanvas)
+    stageResizeObserver.observe(appShellEl)
+    stageResizeObserver.observe(stageFrameEl)
   }
   scheduleStadiumBackdropRender()
 
@@ -548,6 +562,30 @@ async function init(): Promise<void> {
     if (ev.key !== MUTE_STORAGE_KEY) return
     audio.syncMutedFromStorage()
     updatePlayMuteIcon()
+  })
+
+  window.addEventListener('beforeunload', () => {
+    stopMenuHeaderLoop()
+    engine?.stop()
+    audio.stopOpeningScreen()
+    audio.stopAmbientCrowd()
+    clearPendingGoalHud()
+    if (stadiumBgRafId !== null) {
+      cancelAnimationFrame(stadiumBgRafId)
+      stadiumBgRafId = null
+    }
+    if (resizeDebounceId !== null) {
+      window.clearTimeout(resizeDebounceId)
+      resizeDebounceId = null
+    }
+    if (pickerDebounceId !== null) {
+      window.clearTimeout(pickerDebounceId)
+      pickerDebounceId = null
+    }
+    lookupAbortController?.abort()
+    lookupAbortController = null
+    stageResizeObserver?.disconnect()
+    stageResizeObserver = null
   })
 
   await loadInitialData()
@@ -757,6 +795,7 @@ function renderMenu(): void {
 }
 
 function renderSidePanels(): void {
+  if (!areSidePanelsVisible()) return
   if (!initLoaded) {
     renderRowsSkeleton(sideStandingsListEl, 5)
     renderRowsSkeleton(sideDailyListEl, 5)
@@ -779,6 +818,7 @@ function renderSidePanels(): void {
 }
 
 function renderSidePanelsError(): void {
+  if (!areSidePanelsVisible()) return
   for (const el of [sideStandingsListEl, sideDailyListEl]) {
     invalidateRenderCache(el)
     el.replaceChildren()

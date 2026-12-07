@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {formatFullGoals, formatShortGoals} from '../../shared/api.ts'
+import {
+  BANNER_BOKEH_CIRCLES,
+  getOrBuildBannerStaticCache,
+} from '../splash_layers.ts'
 import {readSavedMuteState, SoundEffects, writeSavedMuteState} from './audio.ts'
 import {
   analyzeSwipe,
@@ -568,5 +572,69 @@ test('sound mute state and first-shot ghost hand hint persist in localStorage', 
     assert.equal(readFirstShotDone(mockStorage), true)
   } finally {
     ;(globalThis as {window?: unknown}).window = prevWindow
+  }
+})
+
+test('splash banner static layer cache builds bokeh blur and stands once per size', () => {
+  const prevDocument = (globalThis as {document?: unknown}).document
+  let filterWrites = 0
+  let arcCalls = 0
+
+  const makeMockCanvas = () => {
+    const ctx = {
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      set filter(_v: string) {
+        filterWrites += 1
+      },
+      save: () => {},
+      restore: () => {},
+      setTransform: () => {},
+      clearRect: () => {},
+      fillRect: () => {},
+      beginPath: () => {},
+      closePath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      quadraticCurveTo: () => {},
+      clip: () => {},
+      fill: () => {},
+      stroke: () => {},
+      arc: () => {
+        arcCalls += 1
+      },
+      createLinearGradient: () => ({addColorStop: () => {}}),
+    }
+    return {
+      width: 0,
+      height: 0,
+      getContext: () => ctx,
+    }
+  }
+
+  ;(globalThis as {document?: unknown}).document = {
+    createElement: () => makeMockCanvas(),
+  }
+
+  try {
+    const first = getOrBuildBannerStaticCache(null, 800, 600, 400, 300, 2)
+    assert.ok(first)
+    assert.equal(first.bokehSprites.length, BANNER_BOKEH_CIRCLES.length)
+    assert.equal(filterWrites, BANNER_BOKEH_CIRCLES.length)
+    assert.ok(arcCalls > 170)
+
+    const prevFilters = filterWrites
+    const prevArcs = arcCalls
+    const reused = getOrBuildBannerStaticCache(first, 800, 600, 400, 300, 2)
+    assert.equal(reused, first)
+    assert.equal(filterWrites, prevFilters)
+    assert.equal(arcCalls, prevArcs)
+
+    const resized = getOrBuildBannerStaticCache(reused, 900, 600, 450, 300, 2)
+    assert.ok(resized && resized !== first)
+    assert.equal(filterWrites, prevFilters + BANNER_BOKEH_CIRCLES.length)
+  } finally {
+    ;(globalThis as {document?: unknown}).document = prevDocument
   }
 })

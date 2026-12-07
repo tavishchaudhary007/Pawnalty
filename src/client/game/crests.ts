@@ -27,20 +27,29 @@ export function preloadTeamLogo(iconUrl: string | null | undefined): void {
   if (logoImageCache.has(url)) return
 
   const img = new Image()
+  img.decoding = 'async'
   img.referrerPolicy = 'no-referrer'
   const entry: CachedLogoEntry = {status: 'loading', img}
   logoImageCache.set(url, entry)
 
-  img.addEventListener('load', () => {
-    if (img.naturalWidth > 0) {
-      logoImageCache.set(url, {status: 'ready', img})
-    } else {
+  img.addEventListener(
+    'load',
+    () => {
+      if (img.naturalWidth > 0) {
+        logoImageCache.set(url, {status: 'ready', img})
+      } else {
+        logoImageCache.set(url, {status: 'error'})
+      }
+    },
+    {once: true},
+  )
+  img.addEventListener(
+    'error',
+    () => {
       logoImageCache.set(url, {status: 'error'})
-    }
-  })
-  img.addEventListener('error', () => {
-    logoImageCache.set(url, {status: 'error'})
-  })
+    },
+    {once: true},
+  )
   img.src = url
 }
 
@@ -272,10 +281,15 @@ export function createTeamBadgeElement(
     img.className = 'team-icon-img'
     img.width = sizePx
     img.height = sizePx
+    img.decoding = 'async'
     img.referrerPolicy = 'no-referrer'
-    img.addEventListener('error', () => {
-      wrap.replaceWith(createCrestElement(team, sizePx))
-    })
+    img.addEventListener(
+      'error',
+      () => {
+        wrap.replaceWith(createCrestElement(team, sizePx))
+      },
+      {once: true},
+    )
 
     wrap.append(img)
     return wrap
