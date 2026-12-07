@@ -77,6 +77,54 @@ const USER_DATA_RETENTION_TTL_SEC = 30 * 24 * 60 * 60
 const RUN_TOKEN_TTL_SEC = 60 * 60
 const CONSUMED_RUN_TTL_SEC = 10 * 60
 const RUN_TOKEN_FORMAT_RE = /^[a-zA-Z0-9_-]{8,128}$/
+const HGET_BATCH_SIZE = 25
+
+const userPickLocks = new Map<string, Promise<unknown>>()
+
+async function withUserPickLock<T>(
+  userId: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const prev = userPickLocks.get(userId) ?? Promise.resolve()
+  const next = prev.catch(() => undefined).then(fn)
+  userPickLocks.set(userId, next)
+  try {
+    return await next
+  } finally {
+    if (userPickLocks.get(userId) === next) {
+      userPickLocks.delete(userId)
+    }
+  }
+}
+
+/**
+ * Fetches specific hash fields using parallel `hGet` calls instead of `hMGet`
+ * (which may be allowlist-restricted in Devvit 0.15 installations).
+ */
+async function readHashFields(
+  key: string,
+  fields: readonly string[],
+): Promise<Array<string | null>> {
+  if (fields.length === 0) return []
+  const out: Array<string | null> = new Array(fields.length).fill(null)
+  for (let start = 0; start < fields.length; start += HGET_BATCH_SIZE) {
+    const slice = fields.slice(start, start + HGET_BATCH_SIZE)
+    const vals = await Promise.all(slice.map(field => redis.hGet(key, field)))
+    for (let i = 0; i < vals.length; i++) {
+      out[start + i] = vals[i] ?? null
+    }
+  }
+  return out
+}
+
+async function pruneZeroMemberTeams(
+  rows: readonly {member: string; score: number}[],
+): Promise<void> {
+  const staleSlugs = rows.filter(r => r.score <= 0).map(r => r.member)
+  if (staleSlugs.length > 0) {
+    await redis.zRem(TEAM_MEMBERS_KEY, staleSlugs).catch(() => 0)
+  }
+}
 
 function userPickedTeamKey(userId: string): string {
   return `user:${userId}:team`
@@ -421,62 +469,66 @@ export async function dbSetUserPickedTeam(
   | {ok: true; pickedTeam: PickedTeam; nextChangeAtMs: number}
   | {ok: false; nextChangeAtMs: number}
 > {
-  const existing = await dbGetUserPickedTeam(userId)
+  return withUserPickLock(userId, async () => {
+    const existing = await dbGetUserPickedTeam(userId)
 
-  if (existing && existing.slug !== teamData.slug) {
-    const nextChangeAtMs = existing.chosenAtMs + TEAM_CHANGE_COOLDOWN_MS
-    if (nowMs < nextChangeAtMs) {
-      return {ok: false, nextChangeAtMs}
+    if (existing && existing.slug !== teamData.slug) {
+      const nextChangeAtMs = existing.chosenAtMs + TEAM_CHANGE_COOLDOWN_MS
+      if (nowMs < nextChangeAtMs) {
+        return {ok: false, nextChangeAtMs}
+      }
     }
-  }
 
-  const isSameTeam = existing !== null && existing.slug === teamData.slug
-  const chosenAtMs = isSameTeam ? existing.chosenAtMs : nowMs
-  const pickedTeam: PickedTeam = {
-    ...teamData,
-    chosenAtMs,
-  }
+    const isSameTeam = existing !== null && existing.slug === teamData.slug
+    const chosenAtMs = isSameTeam ? existing.chosenAtMs : nowMs
+    const pickedTeam: PickedTeam = {
+      ...teamData,
+      chosenAtMs,
+    }
 
-  const meta: StoredTeamMeta = {
-    name: pickedTeam.name,
-    iconUrl: pickedTeam.iconUrl,
-  }
+    const meta: StoredTeamMeta = {
+      name: pickedTeam.name,
+      iconUrl: pickedTeam.iconUrl,
+    }
 
-  const tasks: Promise<unknown>[] = [
-    redis
-      .set(userPickedTeamKey(userId), JSON.stringify(pickedTeam))
-      .then(() =>
-        redis.expire(userPickedTeamKey(userId), USER_DATA_RETENTION_TTL_SEC),
-      ),
-    redis.hSet(TEAM_META_KEY, {[pickedTeam.slug]: JSON.stringify(meta)}),
-    redis
-      .hSet(userTeamsKey(t3), {[username]: pickedTeam.slug})
-      .then(() => redis.expire(userTeamsKey(t3), USER_DATA_RETENTION_TTL_SEC)),
-  ]
+    const tasks: Promise<unknown>[] = [
+      redis
+        .set(userPickedTeamKey(userId), JSON.stringify(pickedTeam))
+        .then(() =>
+          redis.expire(userPickedTeamKey(userId), USER_DATA_RETENTION_TTL_SEC),
+        ),
+      redis.hSet(TEAM_META_KEY, {[pickedTeam.slug]: JSON.stringify(meta)}),
+      redis
+        .hSet(userTeamsKey(t3), {[username]: pickedTeam.slug})
+        .then(() =>
+          redis.expire(userTeamsKey(t3), USER_DATA_RETENTION_TTL_SEC),
+        ),
+    ]
 
-  if (existing && existing.slug !== teamData.slug) {
-    const oldSlug = existing.slug
-    tasks.push(
-      redis.zIncrBy(TEAM_MEMBERS_KEY, oldSlug, -1).then(remaining => {
-        if (remaining <= 0) {
-          return redis.zRem(TEAM_MEMBERS_KEY, [oldSlug])
-        }
-        return 0
-      }),
-    )
-  }
+    if (existing && existing.slug !== teamData.slug) {
+      const oldSlug = existing.slug
+      tasks.push(
+        redis.zIncrBy(TEAM_MEMBERS_KEY, oldSlug, -1).then(remaining => {
+          if (remaining <= 0) {
+            return redis.zRem(TEAM_MEMBERS_KEY, [oldSlug])
+          }
+          return 0
+        }),
+      )
+    }
 
-  if (!isSameTeam) {
-    tasks.push(redis.zIncrBy(TEAM_MEMBERS_KEY, pickedTeam.slug, 1))
-  }
+    if (!isSameTeam) {
+      tasks.push(redis.zIncrBy(TEAM_MEMBERS_KEY, pickedTeam.slug, 1))
+    }
 
-  await Promise.all(tasks)
+    await Promise.all(tasks)
 
-  return {
-    ok: true,
-    pickedTeam,
-    nextChangeAtMs: chosenAtMs + TEAM_CHANGE_COOLDOWN_MS,
-  }
+    return {
+      ok: true,
+      pickedTeam,
+      nextChangeAtMs: chosenAtMs + TEAM_CHANGE_COOLDOWN_MS,
+    }
+  })
 }
 
 /** Returns popular player-picked teams (descending) merged with safe presets. */
@@ -485,6 +537,7 @@ export async function dbGetTeamSuggestions(): Promise<TeamSuggestion[]> {
     by: 'rank',
     reverse: true,
   })
+  await pruneZeroMemberTeams(popularRows)
 
   const activePopular = popularRows.filter(row => row.score > 0)
   const seen = new Set<string>(activePopular.map(r => r.member))
@@ -502,8 +555,7 @@ export async function dbGetTeamSuggestions(): Promise<TeamSuggestion[]> {
     ...presetItems.map(p => p.slug),
   ]
 
-  const metaRaw =
-    allSlugs.length > 0 ? await redis.hMGet(TEAM_META_KEY, allSlugs) : []
+  const metaRaw = await readHashFields(TEAM_META_KEY, allSlugs)
 
   const suggestions: TeamSuggestion[] = []
   let idx = 0
@@ -572,6 +624,7 @@ export async function dbRecordScore(
   username: string,
   teamId: string,
   streak: number,
+  userId?: string,
 ): Promise<{
   best: number
   userTotalGoals: number
@@ -607,6 +660,11 @@ export async function dbRecordScore(
     redis.expire(userTeamsKey(t3), USER_DATA_RETENTION_TTL_SEC),
     redis.expire(dailyDatesKey(t3), DAILY_BEST_TTL_SEC),
   ]
+  if (userId) {
+    zsetWrites.push(
+      redis.expire(userPickedTeamKey(userId), USER_DATA_RETENTION_TTL_SEC),
+    )
+  }
   if (isNewBest) {
     zsetWrites.push(
       redis
@@ -704,6 +762,7 @@ export async function dbGetLeaderboard(
       .filter(item => item.score > 0)
     if (membersToSeed.length > 0) {
       await redis.zAdd(playerTotalGoalsKey(t3), ...membersToSeed)
+      await redis.expire(playerTotalGoalsKey(t3), USER_DATA_RETENTION_TTL_SEC)
       totalSlice = await fetchSortedLeaderboardSlice(
         playerTotalGoalsKey(t3),
         TOP_PLAYERS_LIMIT,
@@ -712,6 +771,8 @@ export async function dbGetLeaderboard(
     }
   }
 
+  await pruneZeroMemberTeams(topMemberRows)
+
   const allPlayerNames = [
     ...new Set([
       ...maxSlice.rows.map(r => r.member),
@@ -719,10 +780,7 @@ export async function dbGetLeaderboard(
       ...dailySlice.rows.map(r => r.member),
     ]),
   ]
-  const teamValues =
-    allPlayerNames.length > 0
-      ? await redis.hMGet(userTeamsKey(t3), allPlayerNames)
-      : []
+  const teamValues = await readHashFields(userTeamsKey(t3), allPlayerNames)
   const teamByPlayerName = new Map<string, string | null>()
   allPlayerNames.forEach((name, idx) => {
     teamByPlayerName.set(name, teamValues[idx] ?? null)
@@ -748,8 +806,7 @@ export async function dbGetLeaderboard(
   }
 
   const allSlugs = [...slugSet]
-  const metaRaw =
-    allSlugs.length > 0 ? await redis.hMGet(TEAM_META_KEY, allSlugs) : []
+  const metaRaw = await readHashFields(TEAM_META_KEY, allSlugs)
 
   const teamStandings: TeamStanding[] = allSlugs.map((slug, idx) => {
     const meta = parseTeamMeta(metaRaw[idx])

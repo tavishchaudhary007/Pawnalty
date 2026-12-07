@@ -537,6 +537,7 @@ async function routeScore(reqMsg: IncomingMessage): Promise<SubmitScoreRsp> {
     username,
     targetTeamId,
     body.streak,
+    userId,
   )
   const leaderboard = await dbGetLeaderboard(
     t3,

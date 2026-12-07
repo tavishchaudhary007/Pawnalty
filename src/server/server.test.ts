@@ -62,6 +62,7 @@ const flairCalls: Array<{
 
 const origRedis = {
   del: redis.del.bind(redis),
+  hDel: redis.hDel.bind(redis),
   get: redis.get.bind(redis),
   set: redis.set.bind(redis),
   expire: redis.expire.bind(redis),
@@ -114,6 +115,15 @@ before(async () => {
       zsetStore.delete(key)
     }
   }
+  redis.hDel = async (key, fields) => {
+    const map = hashStore.get(key)
+    if (!map) return 0
+    let removed = 0
+    for (const f of fields) {
+      if (map.delete(f)) removed += 1
+    }
+    return removed
+  }
   redis.get = async key => kvStore.get(key)
   redis.set = async (key, value) => {
     kvStore.set(key, value)
@@ -128,9 +138,8 @@ before(async () => {
     return next
   }
   redis.hGet = async (key, field) => hashStore.get(key)?.get(field)
-  redis.hMGet = async (key, fields) => {
-    const map = hashStore.get(key)
-    return fields.map(f => map?.get(f) ?? null)
+  redis.hMGet = async () => {
+    throw new Error('hMGet should not be called in Devvit 0.15')
   }
   redis.hSet = async (key, fieldValues) => {
     const map = getOrCreateHash(key)
@@ -988,4 +997,39 @@ test('run tokens block missing, replayed, cross-user, unrealistically fast, and 
     await fetch(`${serverURL}/${Endpoint.Leaderboard}`)
   ).json()) as LeaderboardRsp
   assert.equal(lb.user.best, 10)
+})
+
+test('concurrent PickTeam requests do not double-count team members and preserve legacy player totals', async () => {
+  const [p1, p2] = await Promise.all([
+    fetch(`${serverURL}/${Endpoint.PickTeam}`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({subreddit: 'cricket'}),
+    }),
+    fetch(`${serverURL}/${Endpoint.PickTeam}`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({subreddit: 'cricket'}),
+    }),
+  ])
+  assert.equal(p1.status, 200)
+  assert.equal(p2.status, 200)
+
+  const sugRsp = await fetch(`${serverURL}/${Endpoint.TeamSuggestions}`)
+  assert.equal(sugRsp.status, 200)
+  const sugBody = (await sugRsp.json()) as TeamSuggestionsRsp
+  assert.equal(sugBody.suggestions.find(s => s.slug === 'cricket')?.members, 1)
+
+  // Verify legacy user_totals hash backfills cleanly without losing existing player data.
+  getOrCreateZset('post:t3_match1:player_best').set('veteran', 18)
+  getOrCreateHash('post:t3_match1:user_totals').set('veteran', '42')
+  getOrCreateHash('post:t3_match1:user_teams').set('veteran', 'soccer')
+  getOrCreateHash('post:t3_match1:team_totals').set('soccer', '42')
+
+  const lbRsp = await fetch(`${serverURL}/${Endpoint.Leaderboard}`)
+  assert.equal(lbRsp.status, 200)
+  const lb = (await lbRsp.json()) as LeaderboardRsp
+  assert.equal(lb.players[0]?.username, 'veteran')
+  assert.equal(lb.totalGoalsPlayers[0]?.username, 'veteran')
+  assert.equal(lb.totalGoalsPlayers[0]?.best, 42)
 })
