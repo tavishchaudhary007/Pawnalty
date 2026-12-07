@@ -198,14 +198,37 @@
                 class="section-header-row"
                 style="margin-top: 12px; margin-bottom: 10px;"
               >
-                <h2 class="section-title">Standings</h2>
+                <h2 id="standings-panel-title" class="section-title">
+                  Standings
+                </h2>
+                <div class="results-mode-switch">
+                  <button
+                    id="standings-view-overall-btn"
+                    type="button"
+                    class="results-mode-btn is-active"
+                    aria-pressed="true"
+                  >
+                    Overall
+                  </button>
+                  <button
+                    id="standings-view-league-btn"
+                    type="button"
+                    class="results-mode-btn"
+                    aria-pressed="false"
+                  >
+                    League
+                  </button>
+                </div>
               </div>
 
-              <div class="standings-cols" style="margin-bottom: 6px;">
-                <span>Subreddit</span>
-                <span>Goals</span>
+              <div id="standings-overall-view">
+                <div class="standings-cols" style="margin-bottom: 6px;">
+                  <span>Subreddit</span>
+                  <span>Goals</span>
+                </div>
+                <div id="standings-rows" class="standings-list"></div>
               </div>
-              <div id="standings-rows" class="standings-list"></div>
+              <div id="league-panel-view" class="hidden"></div>
             </div>
 
             <!-- RESULTS TAB -->

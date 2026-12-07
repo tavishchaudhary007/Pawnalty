@@ -1914,6 +1914,143 @@ button:active:not(:disabled) {
   color: rgba(255, 255, 255, 0.72);
 }
 
+/* League Season Table View */
+.league-table-head {
+  background: rgba(26, 42, 107, 0.42);
+  border: 2px solid var(--navy);
+  border-radius: 14px;
+  padding: 10px 11px;
+  margin-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.league-season-title {
+  margin: 0;
+  font-family: 'Fredoka', 'Nunito', sans-serif;
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.season-week-bar {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+}
+
+.season-day-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+
+.season-day-pill {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(26, 42, 107, 0.6);
+}
+
+.season-day-pill.is-done {
+  background: #22c55e;
+}
+
+.season-day-pill.is-today {
+  background: #ffc83d;
+}
+
+.season-day-lbl {
+  font-size: 0.62rem;
+  font-weight: 800;
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.season-day-cell.is-today .season-day-lbl {
+  color: var(--trophy-yellow);
+}
+
+.league-cols,
+.league-row {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) 26px 26px 26px 26px 34px;
+  align-items: center;
+  gap: 4px;
+}
+
+.league-cols {
+  padding: 0 8px 4px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.league-cols span:nth-child(n + 3),
+.league-num {
+  text-align: center;
+}
+
+.league-table-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.league-row {
+  padding: 6px 8px;
+  border-radius: 12px;
+  background: rgba(26, 42, 107, 0.34);
+  font-size: 0.8rem;
+}
+
+.league-row.is-you {
+  background: rgba(52, 85, 224, 0.75);
+  border: 2px solid var(--trophy-yellow);
+}
+
+.league-team-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.league-team-cell-name {
+  font-weight: 800;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.league-rank-badge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  font-size: 0.78rem;
+  color: rgba(255, 255, 255, 0.88);
+}
+
+.league-pts {
+  font-family: 'Fredoka', 'Nunito', sans-serif;
+  font-weight: 700;
+  color: var(--trophy-yellow);
+  text-align: center;
+}
+
+.league-table-footer {
+  margin: 10px 0 0;
+  font-size: 0.76rem;
+  font-weight: 800;
+  color: rgba(255, 255, 255, 0.78);
+  text-align: center;
+}
+
 .screen.hidden,
 .banner-shell.hidden,
 .banner-minimized.hidden,

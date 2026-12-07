@@ -44,6 +44,7 @@ import {
   invalidateRenderCache,
   type MatchPair,
   renderLeagueMatchCard,
+  renderLeagueTableView,
   renderPersonalLeaderboard,
   renderPlayButtonCard,
   renderPlaySkeleton,
@@ -107,6 +108,18 @@ const dismissPlayInfoBtn = document.getElementById(
 ) as HTMLButtonElement
 const matchCardsList = document.getElementById(
   'match-cards-list',
+) as HTMLDivElement
+const standingsViewOverallBtn = document.getElementById(
+  'standings-view-overall-btn',
+) as HTMLButtonElement
+const standingsViewLeagueBtn = document.getElementById(
+  'standings-view-league-btn',
+) as HTMLButtonElement
+const standingsOverallView = document.getElementById(
+  'standings-overall-view',
+) as HTMLDivElement
+const leaguePanelView = document.getElementById(
+  'league-panel-view',
 ) as HTMLDivElement
 const standingsRowsEl = document.getElementById(
   'standings-rows',
@@ -311,6 +324,7 @@ let leagueSnapshot: LeagueSnapshot | null = null
 let leagueSnapshotAtMs = 0
 let selectedPlayMode: PlayMode = 'classic'
 let activeRunMode: PlayMode = 'classic'
+let selectedStandingsView: 'overall' | 'league' = 'overall'
 let leagueCountdownTimerId: number | null = null
 
 let activeMatchPair: MatchPair = buildPrimaryMatchPair(guestFallbackTeam, [])
@@ -438,6 +452,12 @@ async function init(): Promise<void> {
   resultsModeMaxBtn.addEventListener('click', () => setResultsMode('max'))
   modeClassicBtn.addEventListener('click', () => setPlayMode('classic'))
   modeLeagueBtn.addEventListener('click', () => setPlayMode('league'))
+  standingsViewOverallBtn.addEventListener('click', () =>
+    setStandingsView('overall'),
+  )
+  standingsViewLeagueBtn.addEventListener('click', () =>
+    setStandingsView('league'),
+  )
 
   dismissPlayInfoBtn.addEventListener('click', () => {
     playInfoRow.classList.add('hidden')
@@ -739,6 +759,18 @@ function setPlayMode(mode: PlayMode): void {
   renderMenu()
 }
 
+function setStandingsView(view: 'overall' | 'league'): void {
+  selectedStandingsView = view
+  const isOverall = view === 'overall'
+  standingsViewOverallBtn.classList.toggle('is-active', isOverall)
+  standingsViewLeagueBtn.classList.toggle('is-active', !isOverall)
+  standingsViewOverallBtn.setAttribute('aria-pressed', `${isOverall}`)
+  standingsViewLeagueBtn.setAttribute('aria-pressed', `${!isOverall}`)
+  standingsOverallView.classList.toggle('hidden', !isOverall)
+  leaguePanelView.classList.toggle('hidden', isOverall)
+  renderMenu()
+}
+
 function renderPlayModeCard(): void {
   const yourTeam = getYourTeamStanding()
   if (selectedPlayMode === 'league') {
@@ -907,6 +939,13 @@ function renderMenu(): void {
   renderMenuTeamCard()
   renderPlayModeCard()
   renderStandingsRows(standingsRowsEl, teams, pickedTeam?.slug ?? null)
+  if (selectedStandingsView === 'league') {
+    renderLeagueTableView(
+      leaguePanelView,
+      leagueSnapshot,
+      pickedTeam?.slug ?? null,
+    )
+  }
   renderPersonalLeaderboard(resultsTotalListEl, totalGoalsPlayers, teams, {
     currentUsername: username,
     currentUserRank: userTotalGoalsRank,
