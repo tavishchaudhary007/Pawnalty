@@ -431,6 +431,31 @@ export function formatFullGoals(total: number): string {
   return Math.max(0, Math.floor(total)).toLocaleString('en-US')
 }
 
+/** Formats the League summary line shown on the Game Over overlay in League mode. */
+export function formatLeagueGameOverLine(
+  streak: number,
+  fixture: LeagueFixture | null,
+  fallbackTeamName = 'your team',
+): string {
+  const runGoals = Math.max(0, Math.floor(streak))
+  if (!fixture) {
+    return runGoals > 0 ? `+${runGoals} for ${fallbackTeamName}` : ''
+  }
+
+  const prefix =
+    runGoals > 0
+      ? `+${runGoals} for ${fixture.yourTeam.name}. `
+      : `${fixture.yourTeam.name}: `
+  const diff = fixture.yourGoals - fixture.opponentGoals
+  if (diff > 0) {
+    return `${prefix}You're ${formatFullGoals(diff)} ahead${fixture.isGhost ? ' of Ghost' : ''}`
+  }
+  if (diff < 0) {
+    return `${prefix}You're ${formatFullGoals(Math.abs(diff))} behind${fixture.isGhost ? ' Ghost' : ''}`
+  }
+  return `${prefix}All square (${formatFullGoals(fixture.yourGoals)}–${formatFullGoals(fixture.opponentGoals)})`
+}
+
 /** Validates that a streak is a positive integer strictly under 500. */
 export function isValidStreak(streak: unknown): streak is number {
   return (

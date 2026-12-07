@@ -1526,6 +1526,20 @@ button:active:not(:disabled) {
   min-height: 1em;
 }
 
+.go-league-line {
+  margin: 0;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(26, 42, 107, 0.78);
+  border: 2px solid var(--trophy-yellow);
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: var(--trophy-yellow);
+  text-align: center;
+  text-shadow: 0 1px 0 var(--navy);
+  max-width: 100%;
+}
+
 /* Compact inline post layout (fits comfortably inside desktop 512px post box) */
 @media (max-height: 580px) {
   .menu-header-wrap {

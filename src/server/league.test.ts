@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
+import {buildTeamVisuals, formatLeagueGameOverLine} from '../shared/api.ts'
 import {
   addUtcDays,
   buildDailyFixtures,
@@ -154,5 +155,62 @@ test('settlement scores win=3, draw=1, loss=0, ghost matches, and tiebreakers Pt
   assert.deepEqual(
     ranked.map(r => r.slug),
     ['gamma', 'echo', 'alpha', 'beta', 'delta'],
+  )
+})
+
+test('formatLeagueGameOverLine reports ahead, behind, tie, and Ghost targets cleanly', () => {
+  const yours = buildTeamVisuals('cricket', 'r/Cricket')
+  const rival = buildTeamVisuals('soccer', 'r/soccer')
+
+  assert.equal(
+    formatLeagueGameOverLine(7, {
+      dayKey: '2026-12-07',
+      isGhost: false,
+      yourTeam: yours,
+      yourGoals: 317,
+      opponentTeam: rival,
+      opponentGoals: 100,
+      ghostTarget: null,
+    }),
+    "+7 for r/Cricket. You're 217 ahead",
+  )
+
+  assert.equal(
+    formatLeagueGameOverLine(3, {
+      dayKey: '2026-12-07',
+      isGhost: false,
+      yourTeam: yours,
+      yourGoals: 40,
+      opponentTeam: rival,
+      opponentGoals: 55,
+      ghostTarget: null,
+    }),
+    "+3 for r/Cricket. You're 15 behind",
+  )
+
+  assert.equal(
+    formatLeagueGameOverLine(5, {
+      dayKey: '2026-12-07',
+      isGhost: true,
+      yourTeam: yours,
+      yourGoals: 14,
+      opponentTeam: null,
+      opponentGoals: 10,
+      ghostTarget: 10,
+    }),
+    "+5 for r/Cricket. You're 4 ahead of Ghost",
+  )
+
+  assert.equal(
+    formatLeagueGameOverLine(0, {
+      dayKey: '2026-12-07',
+      isGhost: false,
+      yourTeam: yours,
+      yourGoals: 20,
+      opponentTeam: rival,
+      opponentGoals: 20,
+      ghostTarget: null,
+    }),
+    'r/Cricket: All square (20–20)',
   )
 })

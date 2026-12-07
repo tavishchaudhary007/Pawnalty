@@ -8,6 +8,7 @@ import {
 import {
   buildTeamVisuals,
   formatFullGoals,
+  formatLeagueGameOverLine,
   formatShareComment,
   formatShortGoals,
   type GameInitRsp,
@@ -254,6 +255,9 @@ const goTotalGoalsEl = document.getElementById(
   'go-total-goals',
 ) as HTMLSpanElement
 const goBestGameEl = document.getElementById('go-best-game') as HTMLSpanElement
+const goLeagueLineEl = document.getElementById(
+  'go-league-line',
+) as HTMLParagraphElement
 const goPlayAgainBtn = document.getElementById(
   'go-play-again-btn',
 ) as HTMLButtonElement
@@ -1451,6 +1455,8 @@ function startPitchShootout(): void {
   isSubmittingScore = false
   goRetryScoreBtn.classList.add('hidden')
   goRetryScoreBtn.disabled = false
+  goLeagueLineEl.textContent = ''
+  goLeagueLineEl.classList.add('hidden')
   activeRunSeq += 1
   const runSeq = activeRunSeq
   activeRunToken = null
@@ -1527,6 +1533,29 @@ function updateGameOverTeamPill(): void {
   goChangeTeamBtn.classList.remove('hidden')
 }
 
+function updateGameOverLeagueLine(streak: number, optimisticAdd: number): void {
+  if (activeRunMode !== 'league') {
+    goLeagueLineEl.textContent = ''
+    goLeagueLineEl.classList.add('hidden')
+    return
+  }
+  const baseFixture = leagueSnapshot?.fixture ?? null
+  const fixture = baseFixture
+    ? {
+        ...baseFixture,
+        yourGoals: baseFixture.yourGoals + Math.max(0, optimisticAdd),
+      }
+    : null
+  const line = formatLeagueGameOverLine(streak, fixture, activeYourTeam.name)
+  if (!line) {
+    goLeagueLineEl.textContent = ''
+    goLeagueLineEl.classList.add('hidden')
+    return
+  }
+  goLeagueLineEl.textContent = line
+  goLeagueLineEl.classList.remove('hidden')
+}
+
 function applyScoreSubmitSuccess(rsp: SubmitScoreRsp): void {
   activeRunToken = null
   activeRunTokenPromise = null
@@ -1549,6 +1578,7 @@ function applyScoreSubmitSuccess(rsp: SubmitScoreRsp): void {
 
   goTotalGoalsEl.textContent = formatFullGoals(userTotalGoals)
   goBestGameEl.textContent = `${personalBest}`
+  updateGameOverLeagueLine(rsp.streak, 0)
   updateBottomHud(true)
   goStatusMsgEl.textContent = rsp.isNewBest ? 'New personal best saved!' : ''
 }
@@ -1571,6 +1601,7 @@ function applyLeaderboardSync(rsp: LeaderboardRsp): void {
 
   goTotalGoalsEl.textContent = formatFullGoals(userTotalGoals)
   goBestGameEl.textContent = `${personalBest}`
+  updateGameOverLeagueLine(liveGoalsRun, 0)
   updateBottomHud(true)
 }
 
@@ -1609,6 +1640,7 @@ async function handleRoundEnd(streak: number): Promise<void> {
     ...activeYourTeam,
     goals: activeYourTeam.goals + streak,
   }
+  updateGameOverLeagueLine(streak, streak)
   updateBottomHud(true)
   updateSubscribeButton()
   gameoverOverlay.classList.remove('hidden')
