@@ -85,6 +85,23 @@ function installLocalMocks() {
     map.set(field, value)
     return 1
   }
+  redis.hDel = async (key, fields) => {
+    const map = hashStore.get(key)
+    if (!map) return 0
+    let removed = 0
+    for (const f of fields) {
+      if (map.delete(f)) removed += 1
+    }
+    return removed
+  }
+  redis.hScan = async (key, cursor, _pattern, _count) => {
+    const map = hashStore.get(key)
+    if (!map || cursor > 0) return {cursor: 0, fieldValues: []}
+    return {
+      cursor: 0,
+      fieldValues: [...map.entries()].map(([field, value]) => ({field, value})),
+    }
+  }
   redis.hGetAll = async key => {
     const map = hashStore.get(key)
     return map ? Object.fromEntries(map.entries()) : {}

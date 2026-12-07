@@ -18,6 +18,7 @@ import {
   type TeamLookupRsp,
   type TeamSuggestionsRsp,
 } from '../shared/api.ts'
+import {dbPruneExpiredUsers, dbRecordScore, dbSetUserPickedTeam} from './db.ts'
 import {onReq} from './server.ts'
 
 let server: Server
@@ -65,6 +66,7 @@ let subscribeCalls = 0
 const origRedis = {
   del: redis.del.bind(redis),
   hDel: redis.hDel.bind(redis),
+  hScan: redis.hScan.bind(redis),
   get: redis.get.bind(redis),
   set: redis.set.bind(redis),
   expire: redis.expire.bind(redis),
@@ -127,6 +129,16 @@ before(async () => {
       if (map.delete(f)) removed += 1
     }
     return removed
+  }
+  redis.hScan = async (key, cursor, _pattern, count) => {
+    const entries = [...(hashStore.get(key)?.entries() ?? [])]
+    const pageSize = count ?? 200
+    const slice = entries
+      .slice(cursor, cursor + pageSize)
+      .map(([field, value]) => ({field, value}))
+    const nextCursor =
+      cursor + pageSize < entries.length ? cursor + pageSize : 0
+    return {cursor: nextCursor, fieldValues: slice}
   }
   redis.get = async key => kvStore.get(key)
   redis.set = async (key, value) => {
@@ -1100,4 +1112,77 @@ test('POST /api/subreddit/subscribe maps missing permission to 403 instead of 50
   } finally {
     reddit.subscribeToCurrentSubreddit = prevSubscribe
   }
+})
+
+test('30-day per-user retention prunes inactive user identifiers from shared hashes, zsets, and team memberships even while other players stay active', async () => {
+  const day0 = 1_700_000_000_000
+  const day29 = day0 + 29 * 86_400_000
+  const day31 = day0 + 31 * 86_400_000
+
+  // Player A (alice) picks cricket and scores 15 on day 0.
+  await dbSetUserPickedTeam(
+    't3_match1',
+    't2_alice',
+    'alice',
+    {
+      slug: 'cricket',
+      name: 'r/Cricket',
+      iconUrl: null,
+      color: '#f4402c',
+      accent: '#ff9689',
+      crestStyle: 'flame',
+    },
+    day0,
+  )
+  await dbRecordScore('t3_match1', 'alice', 'cricket', 15, 't2_alice', day0)
+
+  // Player B (bob) plays actively on day 29 on the same post & team.
+  await dbSetUserPickedTeam(
+    't3_match1',
+    't2_bob',
+    'bob',
+    {
+      slug: 'cricket',
+      name: 'r/Cricket',
+      iconUrl: null,
+      color: '#f4402c',
+      accent: '#ff9689',
+      crestStyle: 'flame',
+    },
+    day29,
+  )
+  await dbRecordScore('t3_match1', 'bob', 'cricket', 9, 't2_bob', day29)
+
+  // Shared leaderboard keys must NOT have a whole-key TTL that retains alice past 30 days.
+  assert.equal(ttlStore.get('post:t3_match1:user_teams'), undefined)
+  assert.equal(ttlStore.get('post:t3_match1:user_totals'), undefined)
+  assert.equal(ttlStore.get('post:t3_match1:player_best'), undefined)
+  assert.equal(ttlStore.get('post:t3_match1:player_total_goals'), undefined)
+  assert.equal(ttlStore.get('user:t2_alice:team'), 30 * 24 * 60 * 60)
+
+  // On day 31, alice (>30d inactive) is pruned from every shared structure & membership count,
+  // while active player bob and aggregate community goals stay preserved.
+  const pruned = await dbPruneExpiredUsers('t3_match1', day31)
+  assert.equal(pruned.removedPostUsers, 1)
+  assert.equal(pruned.removedTeamMembers, 1)
+
+  assert.equal(hashStore.get('post:t3_match1:user_teams')?.has('alice'), false)
+  assert.equal(hashStore.get('post:t3_match1:user_totals')?.has('alice'), false)
+  assert.equal(zsetStore.get('post:t3_match1:player_best')?.has('alice'), false)
+  assert.equal(
+    zsetStore.get('post:t3_match1:player_total_goals')?.has('alice'),
+    false,
+  )
+  assert.equal(kvStore.get('user:t2_alice:team'), undefined)
+
+  assert.equal(
+    hashStore.get('post:t3_match1:user_teams')?.get('bob'),
+    'cricket',
+  )
+  assert.equal(zsetStore.get('post:t3_match1:player_best')?.get('bob'), 9)
+  assert.equal(zsetStore.get('teams:members')?.get('cricket'), 1)
+  assert.equal(
+    hashStore.get('post:t3_match1:team_totals')?.get('cricket'),
+    '24',
+  )
 })
