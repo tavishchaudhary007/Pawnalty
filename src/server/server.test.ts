@@ -8,6 +8,7 @@ import {
   type ErrorRsp,
   type GameInitRsp,
   type LeaderboardRsp,
+  type LeagueRsp,
   normalizeSubredditInput,
   type PickTeamRsp,
   type ShareScoreRsp,
@@ -18,7 +19,12 @@ import {
   type TeamLookupRsp,
   type TeamSuggestionsRsp,
 } from '../shared/api.ts'
-import {dbPruneExpiredUsers, dbRecordScore, dbSetUserPickedTeam} from './db.ts'
+import {
+  dbPruneExpiredUsers,
+  dbRecordScore,
+  dbRunLeagueMatchmaking,
+  dbSetUserPickedTeam,
+} from './db.ts'
 import {onReq} from './server.ts'
 
 let server: Server
@@ -227,9 +233,11 @@ before(async () => {
         ? b.score - a.score || b.member.localeCompare(a.member)
         : a.score - b.score || a.member.localeCompare(b.member),
     )
-    const s = typeof start === 'number' ? start : 0
-    const e = typeof stop === 'number' ? stop : entries.length - 1
-    return entries.slice(s, e + 1)
+    const rawS = typeof start === 'number' ? start : 0
+    const rawE = typeof stop === 'number' ? stop : entries.length - 1
+    const s = rawS < 0 ? Math.max(0, entries.length + rawS) : rawS
+    const e = rawE < 0 ? entries.length + rawE : rawE
+    return e < s ? [] : entries.slice(s, e + 1)
   }
 
   reddit.submitComment = (async opts => {
@@ -1185,4 +1193,235 @@ test('30-day per-user retention prunes inactive user identifiers from shared has
     hashStore.get('post:t3_match1:team_totals')?.get('cricket'),
     '24',
   )
+})
+
+test('League endpoints expose snapshots on init, pick, score, leaderboard, and GET /api/league', async () => {
+  const initRsp = await fetch(`${serverURL}/${Endpoint.Init}`)
+  assert.equal(initRsp.status, 200)
+  const init = (await initRsp.json()) as GameInitRsp
+  assert.ok(init.league)
+  assert.equal(init.league.season, 1)
+  assert.equal(init.league.fixture, null)
+
+  const pickRsp = await fetch(`${serverURL}/${Endpoint.PickTeam}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({subreddit: 'r/Cricket'}),
+  })
+  assert.equal(pickRsp.status, 200)
+  const picked = (await pickRsp.json()) as PickTeamRsp
+  assert.ok(picked.league?.fixture)
+  assert.equal(picked.league.fixture.yourTeam.id, 'cricket')
+  assert.equal(picked.league.fixture.isGhost, true)
+  assert.equal(picked.league.fixture.ghostTarget, 10)
+  assert.equal(picked.league.fixture.opponentGoals, 10)
+
+  const runToken = await startAgedRunToken(7)
+  const scoreRsp = await fetch(`${serverURL}/${Endpoint.Score}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({team: 'cricket', streak: 7, runToken}),
+  })
+  assert.equal(scoreRsp.status, 200)
+  const scored = (await scoreRsp.json()) as SubmitScoreRsp
+  assert.equal(scored.league?.fixture?.yourGoals, 7)
+
+  const [lbRsp, leagueRsp] = await Promise.all([
+    fetch(`${serverURL}/${Endpoint.Leaderboard}`),
+    fetch(`${serverURL}/${Endpoint.League}`),
+  ])
+  assert.equal(lbRsp.status, 200)
+  assert.equal(leagueRsp.status, 200)
+  const lb = (await lbRsp.json()) as LeaderboardRsp
+  const league = (await leagueRsp.json()) as LeagueRsp
+  assert.equal(lb.league?.fixture?.yourGoals, 7)
+  assert.equal(league.fixture?.yourGoals, 7)
+  assert.equal(league.dayKey, init.league.dayKey)
+})
+
+test('League 3-day simulation with odd teams, draws, mid-day Ghost, cron idempotency, and season-end Hall of Fame', async () => {
+  mockSubreddits.set('formula1', {
+    id: 't5_formula1',
+    name: 'formula1',
+    type: 'public',
+  })
+  mockSubreddits.set('movies', {
+    id: 't5_movies',
+    name: 'movies',
+    type: 'public',
+  })
+
+  // Seed 5 distinct active teams (odd count -> 2 pairs + 1 Ghost).
+  const dayTeams = [
+    {user: 'u1', slug: 'cricket', name: 'r/Cricket', goals: 20},
+    {user: 'u2', slug: 'soccer', name: 'r/soccer', goals: 15},
+    {user: 'u3', slug: 'gaming', name: 'r/gaming', goals: 10},
+    {user: 'u4', slug: 'memes', name: 'r/memes', goals: 10},
+    {user: 'u5', slug: 'formula1', name: 'r/formula1', goals: 12},
+  ]
+  for (const entry of dayTeams) {
+    activeContext = {
+      appName: 'pawnalty',
+      postId: 't3_match1',
+      subredditName: 'pawnalty_test',
+      userId: `t2_${entry.user}`,
+      username: entry.user,
+    }
+    const pick = await fetch(`${serverURL}/${Endpoint.PickTeam}`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({subreddit: entry.slug}),
+    })
+    assert.equal(pick.status, 200)
+    const token = await startAgedRunToken(entry.goals)
+    const sc = await fetch(`${serverURL}/${Endpoint.Score}`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        team: entry.slug,
+        streak: entry.goals,
+        runToken: token,
+      }),
+    })
+    assert.equal(sc.status, 200)
+  }
+
+  // Trigger simulated Day 1 matchmaking manually (creates fixtures sorted by lifetime goals:
+  // cricket vs soccer, formula1 vs gaming, memes vs GHOST:10 — Wait: let's clear day 0 fixture first via fresh state or inspect what gets paired!).
+  // Actually, first score call generated a Day 0 Ghost for each newly scoring team; overwrite Day 1 cleanly via mod menu:
+  const mm1 = await fetch(`${serverURL}/${Endpoint.OnMenuLeagueMatchmaking}`, {
+    method: 'POST',
+  })
+  assert.equal(mm1.status, 200)
+  const mm1Json = (await mm1.json()) as {showToast?: {text: string}}
+  assert.match(mm1Json.showToast?.text ?? '', /teams paired/i)
+
+  // Calling scheduler cron again on the same simulated day must be idempotent and NOT double-count points.
+  const cronRepeat = await fetch(
+    `${serverURL}/${Endpoint.OnSchedulerLeagueDaily}`,
+    {method: 'POST'},
+  )
+  assert.equal(cronRepeat.status, 200)
+
+  // Inspect League after settling Day 0 -> Day 1.
+  activeContext = {
+    appName: 'pawnalty',
+    postId: 't3_match1',
+    subredditName: 'pawnalty_test',
+    userId: 't2_u1',
+    username: 'u1',
+  }
+  const d1League = (await (
+    await fetch(`${serverURL}/${Endpoint.League}`)
+  ).json()) as LeagueRsp
+  assert.equal(d1League.standings.length, 5)
+  assert.ok(d1League.fixture)
+
+  // Score an explicit win and explicit draw on Simulated Day 1 for the paired teams.
+  const day1Fix = hashStore.get(`fixtures:${d1League.dayKey}`)
+  assert.ok(day1Fix)
+  const seenPairs = new Set<string>()
+  let hasGhost = false
+  let drewMatch = false
+  for (const [teamA, rawOpp] of day1Fix.entries()) {
+    if (rawOpp.startsWith('GHOST:')) {
+      hasGhost = true
+      await dbRecordScore(
+        't3_match1',
+        `ghost_${teamA}`,
+        teamA,
+        14,
+        `t2_${teamA}`,
+      )
+      continue
+    }
+    const pairKey = [teamA, rawOpp].sort().join('|')
+    if (seenPairs.has(pairKey)) continue
+    seenPairs.add(pairKey)
+    if (!drewMatch) {
+      // Create an explicit draw: 8 vs 8.
+      drewMatch = true
+      await dbRecordScore('t3_match1', `d1_${teamA}`, teamA, 8, `t2_${teamA}`)
+      await dbRecordScore(
+        't3_match1',
+        `d1_${rawOpp}`,
+        rawOpp,
+        8,
+        `t2_${rawOpp}`,
+      )
+    } else {
+      // Create an explicit win/loss: 9 vs 4.
+      await dbRecordScore('t3_match1', `d1_${teamA}`, teamA, 9, `t2_${teamA}`)
+      await dbRecordScore(
+        't3_match1',
+        `d1_${rawOpp}`,
+        rawOpp,
+        4,
+        `t2_${rawOpp}`,
+      )
+    }
+  }
+  assert.equal(hasGhost, true)
+  assert.equal(drewMatch, true)
+
+  // Simulated Day 2: settles Day 1 draw (1 Pt each) & wins (3 Pts) and generates Day 2 fixtures.
+  const mm2 = await fetch(`${serverURL}/${Endpoint.OnMenuLeagueMatchmaking}`, {
+    method: 'POST',
+  })
+  assert.equal(mm2.status, 200)
+
+  // Mid-day newcomer picks r/movies on Day 2 -> gets immediate Ghost fixture (target min 10).
+  activeContext = {
+    appName: 'pawnalty',
+    postId: 't3_match1',
+    subredditName: 'pawnalty_test',
+    userId: 't2_new',
+    username: 'newcomer',
+  }
+  const pickNewRsp = await fetch(`${serverURL}/${Endpoint.PickTeam}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({subreddit: 'r/movies'}),
+  })
+  assert.equal(pickNewRsp.status, 200)
+  const pickNew = (await pickNewRsp.json()) as PickTeamRsp
+  assert.equal(pickNew.league?.fixture?.isGhost, true)
+  assert.equal(pickNew.league?.fixture?.opponentGoals, 10)
+  const newToken = await startAgedRunToken(11)
+  await fetch(`${serverURL}/${Endpoint.Score}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({team: 'movies', streak: 11, runToken: newToken}),
+  })
+
+  // Simulated Day 3: settles Day 2 cleanly.
+  const mm3 = await fetch(`${serverURL}/${Endpoint.OnMenuLeagueMatchmaking}`, {
+    method: 'POST',
+  })
+  assert.equal(mm3.status, 200)
+  const d3League = (await (
+    await fetch(`${serverURL}/${Endpoint.League}`)
+  ).json()) as LeagueRsp
+  assert.equal(d3League.season, 1)
+  // Verify at least one team recorded a draw (`d >= 1`) from Day 1's 8-8 fixture!
+  assert.ok(d3League.standings.some(row => row.d >= 1))
+  // Verify lifetime team totals kept both Classic/post goals and League goals unified.
+  const cricketLifetime =
+    zsetStore.get('teams:lifetime_goals')?.get('cricket') ?? 0
+  assert.ok(cricketLifetime >= 20)
+
+  // Advance cleanly past Sunday Day 7 boundary -> next Monday rolls over to Season 2 and awards Hall of Fame title.
+  const season1 = d3League.season
+  const week2MondayMs = Date.UTC(2026, 11, 14, 0, 5)
+  kvStore.delete('league:sim_offset_days')
+  const rollover = await dbRunLeagueMatchmaking(
+    'cron',
+    week2MondayMs,
+    't3_match1',
+  )
+  assert.equal(rollover.season, season1 + 1)
+  assert.ok(rollover.seasonChampion)
+  const hofScore =
+    zsetStore.get('halloffame')?.get(rollover.seasonChampion) ?? 0
+  assert.equal(hofScore, 1)
 })

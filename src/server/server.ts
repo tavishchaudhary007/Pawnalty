@@ -23,6 +23,7 @@ import {
   type GameInitRsp,
   isValidStreak,
   type LeaderboardRsp,
+  type LeagueRsp,
   MAX_STREAK_EXCLUSIVE,
   normalizeSubredditInput,
   type PickTeamReq,
@@ -46,6 +47,7 @@ import {
   dbDeletePostData,
   dbGetCachedSubredditLookup,
   dbGetLeaderboard,
+  dbGetLeagueSnapshot,
   dbGetPinnedCommentId,
   dbGetPostTitle,
   dbGetTeamSuggestions,
@@ -75,6 +77,7 @@ type AnyRsp =
   | StartRunRsp
   | SubmitScoreRsp
   | LeaderboardRsp
+  | LeagueRsp
   | ShareScoreRsp
   | SubscribeSubredditRsp
   | UiResponse
@@ -205,6 +208,9 @@ async function route(
       case Endpoint.Leaderboard:
         rsp = await routeLeaderboard()
         break
+      case Endpoint.League:
+        rsp = await routeLeague()
+        break
       case Endpoint.Share:
         rsp = await routeShare(reqMsg)
         break
@@ -222,6 +228,9 @@ async function route(
         break
       case Endpoint.OnMenuNewPost:
         rsp = routeMenuNewPost()
+        break
+      case Endpoint.OnMenuLeagueMatchmaking:
+        rsp = await routeMenuLeagueMatchmaking()
         break
       case Endpoint.OnSchedulerLeagueDaily:
         rsp = await routeSchedulerLeagueDaily()
@@ -407,11 +416,18 @@ async function routeInit(): Promise<GameInitRsp> {
       // Keep init non-blocking if Reddit icon refresh is unavailable.
     }
   }
+  const league = await dbGetLeagueSnapshot(
+    leaderboard.user.selectedTeamId,
+    Date.now(),
+    picked,
+    t3,
+  )
   return {
     ...leaderboard,
     postTitle,
     subredditName: context.subredditName ?? null,
     subscribedSubreddit,
+    league,
   }
 }
 
@@ -467,14 +483,21 @@ async function routePickTeam(reqMsg: IncomingMessage): Promise<PickTeamRsp> {
         })
     : Promise.resolve()
 
-  const [leaderboard] = await Promise.all([
+  const [leaderboard, league] = await Promise.all([
     dbGetLeaderboard(t3, userId, username, context.postData),
+    dbGetLeagueSnapshot(
+      saved.pickedTeam.slug,
+      Date.now(),
+      saved.pickedTeam,
+      t3,
+    ),
     flairPromise,
   ])
   return {
     pickedTeam: saved.pickedTeam,
     nextChangeAtMs: saved.nextChangeAtMs,
     teams: leaderboard.teams,
+    league,
   }
 }
 
@@ -558,12 +581,10 @@ async function routeScore(reqMsg: IncomingMessage): Promise<SubmitScoreRsp> {
     body.streak,
     userId,
   )
-  const leaderboard = await dbGetLeaderboard(
-    t3,
-    userId,
-    username,
-    context.postData,
-  )
+  const [leaderboard, league] = await Promise.all([
+    dbGetLeaderboard(t3, userId, username, context.postData),
+    dbGetLeagueSnapshot(targetTeamId, Date.now(), pickedTeam, t3),
+  ])
 
   return {
     streak: body.streak,
@@ -579,18 +600,34 @@ async function routeScore(reqMsg: IncomingMessage): Promise<SubmitScoreRsp> {
     players: leaderboard.players,
     totalGoalsPlayers: leaderboard.totalGoalsPlayers,
     dailyPlayers: leaderboard.dailyPlayers,
+    league,
     updatedAtMs: leaderboard.updatedAtMs,
   }
 }
 
 async function routeLeaderboard(): Promise<LeaderboardRsp> {
   const t3 = requirePostId()
-  return dbGetLeaderboard(
+  const leaderboard = await dbGetLeaderboard(
     t3,
     context.userId,
     context.username,
     context.postData,
   )
+  const league = await dbGetLeagueSnapshot(
+    leaderboard.user.selectedTeamId,
+    Date.now(),
+    leaderboard.user.pickedTeam,
+    t3,
+  )
+  return {...leaderboard, league}
+}
+
+async function routeLeague(): Promise<LeagueRsp> {
+  const t3 = requirePostId()
+  const picked = context.userId
+    ? await dbGetUserPickedTeam(context.userId)
+    : null
+  return dbGetLeagueSnapshot(picked?.slug ?? null, Date.now(), picked, t3)
 }
 
 async function routeShare(reqMsg: IncomingMessage): Promise<ShareScoreRsp> {
@@ -737,6 +774,19 @@ async function routeCommentDelete(
 async function routeSchedulerLeagueDaily(): Promise<TriggerResponse> {
   await dbRunLeagueMatchmaking('cron', Date.now(), context.postId)
   return {}
+}
+
+async function routeMenuLeagueMatchmaking(): Promise<UiResponse> {
+  const res = await dbRunLeagueMatchmaking('manual', Date.now(), context.postId)
+  const champNote = res.seasonChampion
+    ? ` Champion: r/${res.seasonChampion}!`
+    : ''
+  return {
+    showToast: {
+      text: `Season ${res.season} Day ${res.dayOfWeek}/7 (${res.fixturesDayKey}): ${res.fixtureTeamsCount} teams paired.${champNote}`,
+      appearance: 'success',
+    },
+  }
 }
 
 function routeMenuNewPost(): UiResponse {

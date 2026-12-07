@@ -129,9 +129,34 @@ function installLocalMocks() {
     entries.sort((a, b) =>
       opts?.reverse ? b.score - a.score : a.score - b.score,
     )
-    const s = typeof start === 'number' ? start : 0
-    const e = typeof stop === 'number' ? stop : entries.length - 1
-    return entries.slice(s, e + 1)
+    const rawS = typeof start === 'number' ? start : 0
+    const rawE = typeof stop === 'number' ? stop : entries.length - 1
+    const s = rawS < 0 ? Math.max(0, entries.length + rawS) : rawS
+    const e = rawE < 0 ? entries.length + rawE : rawE
+    return e < s ? [] : entries.slice(s, e + 1)
+  }
+  redis.zCard = async key => zsetStore.get(key)?.size ?? 0
+  redis.zIncrBy = async (key, member, value) => {
+    const map = getOrCreateZset(key)
+    const next = (map.get(member) ?? 0) + value
+    map.set(member, next)
+    return next
+  }
+  redis.zRank = async (key, member) => {
+    const entries = [...(zsetStore.get(key)?.entries() ?? [])].sort(
+      (a, b) => a[1] - b[1],
+    )
+    const idx = entries.findIndex(([m]) => m === member)
+    return idx === -1 ? undefined : idx
+  }
+  redis.zRem = async (key, members) => {
+    const map = zsetStore.get(key)
+    if (!map) return 0
+    let removed = 0
+    for (const m of members) {
+      if (map.delete(m)) removed += 1
+    }
+    return removed
   }
 
   reddit.submitComment = async opts => ({

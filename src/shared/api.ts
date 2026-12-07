@@ -202,6 +202,7 @@ export type PickTeamRsp = {
   pickedTeam: PickedTeam
   nextChangeAtMs: number
   teams: TeamStanding[]
+  league?: LeagueSnapshot
 }
 
 /** Response for `POST /api/run/start` issuing a single-use server run session token. */
@@ -234,6 +235,9 @@ export type SubmitScoreRsp = {
   league?: LeagueSnapshot
   updatedAtMs: number
 }
+
+/** Response for `GET /api/league`. */
+export type LeagueRsp = LeagueSnapshot
 
 /** Response for `GET /api/leaderboard`. */
 export type LeaderboardRsp = {
@@ -485,12 +489,14 @@ export const Endpoint = {
   StartRun: 'api/run/start',
   Score: 'api/score',
   Leaderboard: 'api/leaderboard',
+  League: 'api/league',
   Share: 'api/share',
   Subscribe: 'api/subreddit/subscribe',
   OnAppInstall: 'internal/on/app/install',
   OnPostDelete: 'internal/on/post/delete',
   OnCommentDelete: 'internal/on/comment/delete',
   OnMenuNewPost: 'internal/on/menu/new-post',
+  OnMenuLeagueMatchmaking: 'internal/on/menu/league-matchmaking',
   OnSchedulerLeagueDaily: 'internal/scheduler/league-daily',
   OnFormCreateMatch: 'internal/on/form/create-match',
 } as const
@@ -503,12 +509,14 @@ export const EndpointMethod = {
   [Endpoint.StartRun]: 'POST',
   [Endpoint.Score]: 'POST',
   [Endpoint.Leaderboard]: 'GET',
+  [Endpoint.League]: 'GET',
   [Endpoint.Share]: 'POST',
   [Endpoint.Subscribe]: 'POST',
   [Endpoint.OnAppInstall]: 'POST',
   [Endpoint.OnPostDelete]: 'POST',
   [Endpoint.OnCommentDelete]: 'POST',
   [Endpoint.OnMenuNewPost]: 'POST',
+  [Endpoint.OnMenuLeagueMatchmaking]: 'POST',
   [Endpoint.OnSchedulerLeagueDaily]: 'POST',
   [Endpoint.OnFormCreateMatch]: 'POST',
 } as const satisfies {[endpoint: string]: 'GET' | 'POST'}
