@@ -10,6 +10,7 @@ import {
   type StartRunRsp,
   type SubmitScoreReq,
   type SubmitScoreRsp,
+  type SubscribeSubredditRsp,
   type TeamLookupRsp,
   type TeamSuggestionsRsp,
 } from '../shared/api.ts'
@@ -114,5 +115,11 @@ export function fetchShareScore(
   return requestJson<ShareScoreRsp>(`/${Endpoint.Share}`, {
     method: 'POST',
     body: JSON.stringify(req),
+  })
+}
+
+export function fetchSubscribeSubreddit(): Promise<SubscribeSubredditRsp> {
+  return requestJson<SubscribeSubredditRsp>(`/${Endpoint.Subscribe}`, {
+    method: 'POST',
   })
 }

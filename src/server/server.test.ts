@@ -13,6 +13,7 @@ import {
   type ShareScoreRsp,
   type StartRunRsp,
   type SubmitScoreRsp,
+  type SubscribeSubredditRsp,
   TEAM_CHANGE_COOLDOWN_MS,
   type TeamLookupRsp,
   type TeamSuggestionsRsp,
@@ -59,6 +60,7 @@ const flairCalls: Array<{
   username: string
   text?: string
 }> = []
+let subscribeCalls = 0
 
 const origRedis = {
   del: redis.del.bind(redis),
@@ -87,6 +89,8 @@ const origGetSubredditInfoByName = reddit.getSubredditInfoByName.bind(reddit)
 const origGetSubredditByName = reddit.getSubredditByName.bind(reddit)
 const origGetSubredditStyles = reddit.getSubredditStyles.bind(reddit)
 const origSetUserFlair = reddit.setUserFlair.bind(reddit)
+const origSubscribeToCurrentSubreddit =
+  reddit.subscribeToCurrentSubreddit.bind(reddit)
 
 function getOrCreateHash(key: string): Map<string, string> {
   let map = hashStore.get(key)
@@ -286,6 +290,10 @@ before(async () => {
     })
   }) as typeof reddit.setUserFlair
 
+  reddit.subscribeToCurrentSubreddit = (async () => {
+    subscribeCalls += 1
+  }) as typeof reddit.subscribeToCurrentSubreddit
+
   server = createServer(async (req, rsp) => {
     await runWithContext(activeContext as Context, () => onReq(req, rsp))
   })
@@ -304,6 +312,7 @@ after(async () => {
   reddit.getSubredditByName = origGetSubredditByName
   reddit.getSubredditStyles = origGetSubredditStyles
   reddit.setUserFlair = origSetUserFlair
+  reddit.subscribeToCurrentSubreddit = origSubscribeToCurrentSubreddit
   if (!server.listening) return
   await new Promise<void>((resolve, reject) => {
     server.close(err => (err ? reject(err) : resolve()))
@@ -319,6 +328,7 @@ beforeEach(() => {
   submittedPosts.length = 0
   flairCalls.length = 0
   flairError = null
+  subscribeCalls = 0
   subredditLookupCalls = 0
   mockSubreddits.clear()
 
@@ -1032,4 +1042,37 @@ test('concurrent PickTeam requests do not double-count team members and preserve
   assert.equal(lb.players[0]?.username, 'veteran')
   assert.equal(lb.totalGoalsPlayers[0]?.username, 'veteran')
   assert.equal(lb.totalGoalsPlayers[0]?.best, 42)
+})
+
+test('POST /api/subreddit/subscribe calls reddit subscribeToCurrentSubreddit and persists opt-in state', async () => {
+  const beforeInit = (await (
+    await fetch(`${serverURL}/${Endpoint.Init}`)
+  ).json()) as GameInitRsp
+  assert.equal(beforeInit.subredditName, 'pawnalty_test')
+  assert.equal(beforeInit.subscribedSubreddit, false)
+
+  const subRsp = await fetch(`${serverURL}/${Endpoint.Subscribe}`, {
+    method: 'POST',
+  })
+  assert.equal(subRsp.status, 200)
+  const subBody = (await subRsp.json()) as SubscribeSubredditRsp
+  assert.equal(subBody.subscribed, true)
+  assert.equal(subBody.subredditName, 'pawnalty_test')
+  assert.equal(subscribeCalls, 1)
+
+  const afterInit = (await (
+    await fetch(`${serverURL}/${Endpoint.Init}`)
+  ).json()) as GameInitRsp
+  assert.equal(afterInit.subscribedSubreddit, true)
+
+  // Logged-out users receive 401 on subscribe.
+  activeContext = {
+    appName: 'pawnalty',
+    postId: 't3_match1',
+    subredditName: 'pawnalty_test',
+  }
+  const guestSub = await fetch(`${serverURL}/${Endpoint.Subscribe}`, {
+    method: 'POST',
+  })
+  assert.equal(guestSub.status, 401)
 })

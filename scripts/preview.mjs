@@ -122,6 +122,7 @@ function installLocalMocks() {
     text: 'text' in opts ? opts.text : '',
     distinguish: async () => {},
   })
+  reddit.subscribeToCurrentSubreddit = async () => {}
 
   // Seed realistic starter subreddit goals & top streaks for local preview.
   const teamTotals = getOrCreateHash(`post:${POST_ID}:team_totals`)

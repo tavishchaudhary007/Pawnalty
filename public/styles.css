@@ -1492,6 +1492,21 @@ button:active:not(:disabled) {
   padding: 4px 10px;
 }
 
+.go-subscribe-btn {
+  padding: 5px 12px;
+  min-height: 36px;
+  border-radius: 999px;
+  background: rgba(26, 42, 107, 0.72);
+  border: 1.5px solid rgba(255, 255, 255, 0.36);
+  color: rgba(255, 255, 255, 0.94);
+  font-size: 0.76rem;
+  font-weight: 800;
+}
+
+.go-subscribe-btn:disabled {
+  opacity: 0.65;
+}
+
 .go-status-msg {
   margin: 0;
   font-size: 0.78rem;

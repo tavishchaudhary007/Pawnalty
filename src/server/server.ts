@@ -32,6 +32,7 @@ import {
   type StartRunRsp,
   type SubmitScoreReq,
   type SubmitScoreRsp,
+  type SubscribeSubredditRsp,
   sanitizeShareNote,
   sanitizeSubredditIconUrl,
   type TeamLookupRsp,
@@ -49,6 +50,7 @@ import {
   dbGetPostTitle,
   dbGetTeamSuggestions,
   dbGetUserPickedTeam,
+  dbGetUserSubscribedSubreddit,
   dbHandleCommentDeleted,
   dbIssueRunToken,
   dbRecordScore,
@@ -57,6 +59,7 @@ import {
   dbSetCachedSubredditLookup,
   dbSetPinnedCommentId,
   dbSetUserPickedTeam,
+  dbSetUserSubscribedSubreddit,
 } from './db.ts'
 
 const RATE_LIMIT_WINDOW_SEC = 60
@@ -72,6 +75,7 @@ type AnyRsp =
   | SubmitScoreRsp
   | LeaderboardRsp
   | ShareScoreRsp
+  | SubscribeSubredditRsp
   | UiResponse
   | TriggerResponse
   | ErrorRsp
@@ -200,6 +204,9 @@ async function route(
         break
       case Endpoint.Share:
         rsp = await routeShare(reqMsg)
+        break
+      case Endpoint.Subscribe:
+        rsp = await routeSubscribe()
         break
       case Endpoint.OnAppInstall:
         rsp = await routeAppInstall()
@@ -368,9 +375,10 @@ async function lookupAndCacheSubreddit(
 
 async function routeInit(): Promise<GameInitRsp> {
   const t3 = requirePostId()
-  const [leaderboard, postTitle] = await Promise.all([
+  const [leaderboard, postTitle, subscribedSubreddit] = await Promise.all([
     dbGetLeaderboard(t3, context.userId, context.username, context.postData),
     dbGetPostTitle(t3, context.postData),
+    dbGetUserSubscribedSubreddit(context.subredditName, context.userId),
   ])
   const picked = leaderboard.user.pickedTeam
   if (context.userId && picked && !picked.iconUrl) {
@@ -393,7 +401,12 @@ async function routeInit(): Promise<GameInitRsp> {
       // Keep init non-blocking if Reddit icon refresh is unavailable.
     }
   }
-  return {...leaderboard, postTitle}
+  return {
+    ...leaderboard,
+    postTitle,
+    subredditName: context.subredditName ?? null,
+    subscribedSubreddit,
+  }
 }
 
 async function routeLookupTeam(url: URL): Promise<TeamLookupRsp> {
@@ -633,6 +646,20 @@ async function routeShare(reqMsg: IncomingMessage): Promise<ShareScoreRsp> {
     })
     return {commentId: comment.id, text, replyTarget: 'pinned'}
   }
+}
+
+async function routeSubscribe(): Promise<SubscribeSubredditRsp> {
+  requirePostId()
+  const userId = requireUserId()
+  requireUsername()
+  const subredditName = context.subredditName?.trim()
+  if (!subredditName) {
+    throw new HttpError(400, 'Missing subreddit context')
+  }
+
+  await reddit.subscribeToCurrentSubreddit()
+  await dbSetUserSubscribedSubreddit(subredditName, userId)
+  return {subscribed: true, subredditName}
 }
 
 async function routeAppInstall(): Promise<TriggerResponse> {

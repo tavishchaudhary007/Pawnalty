@@ -72,6 +72,10 @@ function rateLimitKey(scope: string, userId: string, bucket: number): string {
   return `rl:${scope}:${userId}:${bucket}`
 }
 
+function userSubscribedKey(subredditName: string, userId: string): string {
+  return `sub:${subredditName.toLowerCase()}:subscribed:${userId}`
+}
+
 const DAILY_BEST_TTL_SEC = 48 * 60 * 60
 const USER_DATA_RETENTION_TTL_SEC = 30 * 24 * 60 * 60
 const RUN_TOKEN_TTL_SEC = 60 * 60
@@ -263,6 +267,26 @@ export async function dbConsumeRunToken(
   }
   await redis.expire(key, CONSUMED_RUN_TTL_SEC)
   return {ok: true}
+}
+
+/** Reads cached opt-in subreddit subscription status for a user (with 30-day retention). */
+export async function dbGetUserSubscribedSubreddit(
+  subredditName: string | undefined,
+  userId: string | undefined,
+): Promise<boolean> {
+  if (!subredditName || !userId) return false
+  const val = await redis.get(userSubscribedKey(subredditName, userId))
+  return val === '1'
+}
+
+/** Records that a user manually subscribed to the current subreddit (30-day TTL). */
+export async function dbSetUserSubscribedSubreddit(
+  subredditName: string,
+  userId: string,
+): Promise<void> {
+  const key = userSubscribedKey(subredditName, userId)
+  await redis.set(key, '1')
+  await redis.expire(key, USER_DATA_RETENTION_TTL_SEC)
 }
 
 /** Gets the single pinned score-sharing prompt comment ID for a post, if any. */

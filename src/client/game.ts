@@ -28,6 +28,7 @@ import {
   fetchShareScore,
   fetchStartRun,
   fetchSubmitScore,
+  fetchSubscribeSubreddit,
   fetchTeamSuggestions,
 } from './fetch.ts'
 import {MUTE_STORAGE_KEY, SoundEffects} from './game/audio.ts'
@@ -227,6 +228,9 @@ const goShareBtn = document.getElementById('go-share-btn') as HTMLButtonElement
 const goViewStandingsBtn = document.getElementById(
   'go-view-standings-btn',
 ) as HTMLButtonElement
+const goSubscribeBtn = document.getElementById(
+  'go-subscribe-btn',
+) as HTMLButtonElement
 const goStatusMsgEl = document.getElementById(
   'go-status-msg',
 ) as HTMLParagraphElement
@@ -280,6 +284,9 @@ let userTotalGoalsRank: number | null = null
 let userDailyBest = 0
 let userDailyRank: number | null = null
 let postTitle = 'Pawnalty'
+let hostSubredditName: string | null = context?.subredditName ?? null
+let hasSubscribedSubreddit = false
+let isSubscribingSubreddit = false
 let initLoaded = false
 let tabRefreshSeq = 0
 
@@ -495,6 +502,10 @@ async function init(): Promise<void> {
     openShareConfirmModal()
   })
 
+  goSubscribeBtn.addEventListener('click', ev => {
+    void handleSubscribeClick(ev)
+  })
+
   shareModalCloseBtn.addEventListener('click', closeShareConfirmModal)
   shareCancelBtn.addEventListener('click', closeShareConfirmModal)
   shareConfirmModal.addEventListener('click', ev => {
@@ -611,6 +622,8 @@ async function loadInitialData(): Promise<void> {
     userDailyBest = data.user.dailyBest
     userDailyRank = data.user.dailyRank
     postTitle = data.postTitle || 'Pawnalty'
+    hostSubredditName = data.subredditName ?? hostSubredditName
+    hasSubscribedSubreddit = Boolean(data.subscribedSubreddit)
 
     syncActiveMatchPair()
     renderMenu()
@@ -1335,6 +1348,7 @@ async function handleRoundEnd(streak: number): Promise<void> {
     goals: activeYourTeam.goals + streak,
   }
   updateBottomHud(true)
+  updateSubscribeButton()
   gameoverOverlay.classList.remove('hidden')
 
   if (username === null) {
@@ -1424,6 +1438,55 @@ async function handleRoundEnd(streak: number): Promise<void> {
       goStatusMsgEl.textContent =
         err instanceof Error ? err.message : 'Unable to save score'
     }
+  }
+}
+
+function updateSubscribeButton(): void {
+  if (username === null || !hostSubredditName || hasSubscribedSubreddit) {
+    goSubscribeBtn.classList.add('hidden')
+    return
+  }
+  const cleanName = hostSubredditName.replace(/^r\//i, '')
+  goSubscribeBtn.textContent = `Subscribe to r/${cleanName}`
+  goSubscribeBtn.disabled = false
+  goSubscribeBtn.classList.remove('hidden')
+}
+
+async function handleSubscribeClick(ev: MouseEvent): Promise<void> {
+  if (
+    username === null ||
+    !hostSubredditName ||
+    hasSubscribedSubreddit ||
+    isSubscribingSubreddit
+  ) {
+    return
+  }
+  isSubscribingSubreddit = true
+  goSubscribeBtn.disabled = true
+  goSubscribeBtn.textContent = 'Subscribing...'
+
+  try {
+    const allowed = await canRunAsUser(ev)
+    if (!allowed) {
+      updateSubscribeButton()
+      showToast('Allow permission to subscribe from your account.')
+      return
+    }
+    const rsp = await fetchSubscribeSubreddit()
+    hasSubscribedSubreddit = rsp.subscribed
+    const cleanName = rsp.subredditName.replace(/^r\//i, '')
+    goSubscribeBtn.textContent = `Subscribed to r/${cleanName} ✓`
+    showToast({
+      text: `Subscribed to r/${cleanName}!`,
+      appearance: 'success',
+    })
+  } catch (err) {
+    updateSubscribeButton()
+    const msg =
+      err instanceof Error ? err.message : 'Unable to subscribe right now'
+    showToast(msg)
+  } finally {
+    isSubscribingSubreddit = false
   }
 }
 

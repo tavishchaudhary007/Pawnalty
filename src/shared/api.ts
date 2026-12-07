@@ -116,6 +116,8 @@ export type GameInitRsp = {
   dailyPlayers: LeaderboardEntry[]
   user: UserSummary
   postTitle: string
+  subredditName?: string | null
+  subscribedSubreddit?: boolean
   updatedAtMs: number
 }
 
@@ -196,6 +198,12 @@ export type ShareScoreRsp = {
   commentId: string
   text: string
   replyTarget: 'pinned' | 'post'
+}
+
+/** Response for `POST /api/subreddit/subscribe`. */
+export type SubscribeSubredditRsp = {
+  subscribed: boolean
+  subredditName: string
 }
 
 /** Form values submitted by a moderator/creator when making a new match post. */
@@ -420,6 +428,7 @@ export const Endpoint = {
   Score: 'api/score',
   Leaderboard: 'api/leaderboard',
   Share: 'api/share',
+  Subscribe: 'api/subreddit/subscribe',
   OnAppInstall: 'internal/on/app/install',
   OnPostDelete: 'internal/on/post/delete',
   OnCommentDelete: 'internal/on/comment/delete',
@@ -436,6 +445,7 @@ export const EndpointMethod = {
   [Endpoint.Score]: 'POST',
   [Endpoint.Leaderboard]: 'GET',
   [Endpoint.Share]: 'POST',
+  [Endpoint.Subscribe]: 'POST',
   [Endpoint.OnAppInstall]: 'POST',
   [Endpoint.OnPostDelete]: 'POST',
   [Endpoint.OnCommentDelete]: 'POST',

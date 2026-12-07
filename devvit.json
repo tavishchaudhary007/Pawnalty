@@ -9,6 +9,9 @@
       },
       "game": {
         "entry": "game.html"
+      },
+      "_direct_launch": {
+        "entry": "game.html"
       }
     }
   },
@@ -18,7 +21,7 @@
     "reddit": {
       "enable": true,
       "scope": "user",
-      "asUser": ["SUBMIT_COMMENT"]
+      "asUser": ["SUBMIT_COMMENT", "SUBSCRIBE_TO_SUBREDDIT"]
     }
   },
   "menu": {
