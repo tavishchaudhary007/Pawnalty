@@ -1,15 +1,21 @@
 import {
   buildTeamVisuals,
+  type ChallengeSummary,
   formatFullGoals,
   LEAGUE_SEASON_DAYS,
   type LeaderboardEntry,
   type LeagueFixture,
   type LeagueSnapshot,
   type LeagueStandingRow,
+  type LiveScoreRealtimeMsg,
   type TeamConfig,
   type TeamStanding,
 } from '../../shared/api.ts'
+import {FEATURES} from '../../shared/features.ts'
+import {SEASON_NAME, seasonLabel} from '../../shared/season.ts'
 import {createTeamBadgeElement} from '../game/crests.ts'
+import {showNumber} from './count.ts'
+import {createChampionTrophy, createTwistCardArt} from './twist-cards.ts'
 
 export type MatchPair = {
   teamA: TeamStanding
@@ -21,6 +27,227 @@ const renderCacheKeys = new WeakMap<HTMLElement, string>()
 /** Clears cached DOM render signature for a container (e.g. before custom error states). */
 export function invalidateRenderCache(container: HTMLElement): void {
   renderCacheKeys.delete(container)
+}
+
+/**
+ * Returns the closest opponent team strictly ahead of `yourLiveTotal`, keeping
+ * `currentTargetId` locked until `yourLiveTotal` strictly exceeds its goals,
+ * or returns null when `yourTeam` is #1 overall.
+ */
+export function resolveClassicCornerTarget(
+  yourTeam: TeamStanding,
+  yourLiveTotal: number,
+  teams: readonly TeamStanding[],
+  currentTargetId?: string | null,
+): TeamStanding | null {
+  if (currentTargetId && currentTargetId !== yourTeam.id) {
+    const locked = teams.find(t => t.id === currentTargetId)
+    if (locked && locked.goals >= yourLiveTotal) {
+      return locked
+    }
+  }
+  let closestHigher: TeamStanding | null = null
+  for (const team of teams) {
+    if (team.id === yourTeam.id) continue
+    if (team.goals <= yourLiveTotal) continue
+    if (
+      closestHigher === null ||
+      team.goals < closestHigher.goals ||
+      (team.goals === closestHigher.goals &&
+        team.id.localeCompare(closestHigher.id) < 0)
+    ) {
+      closestHigher = team
+    }
+  }
+  return closestHigher
+}
+
+/** Merges a realtime broadcast into local team standings and today's League fixture. */
+export function mergeRealtimeScoreUpdate(
+  currentTeams: readonly TeamStanding[],
+  currentLeague: LeagueSnapshot | null,
+  msg: LiveScoreRealtimeMsg,
+): {teams: TeamStanding[]; league: LeagueSnapshot | null} {
+  if (msg.type === 'league_sync' || msg.type === 'market_update') {
+    return {teams: [...currentTeams], league: currentLeague}
+  }
+
+  const byId = new Map<string, TeamStanding>()
+  for (const team of currentTeams) {
+    byId.set(team.id, team)
+  }
+  for (const team of msg.teams) {
+    byId.set(team.id, team)
+  }
+
+  if (msg.type === 'score_update') {
+    const existingUpdated = byId.get(msg.teamId)
+    if (existingUpdated && existingUpdated.goals < msg.teamTotal) {
+      byId.set(msg.teamId, {...existingUpdated, goals: msg.teamTotal})
+    } else if (!existingUpdated) {
+      byId.set(msg.teamId, {
+        ...buildTeamVisuals(msg.teamId),
+        goals: msg.teamTotal,
+      })
+    }
+  }
+
+  const teams = [...byId.values()].sort((a, b) => b.goals - a.goals)
+
+  let league = currentLeague
+  if (msg.type === 'score_update') {
+    const fixture = currentLeague?.fixture
+    if (
+      currentLeague &&
+      fixture &&
+      msg.dayKey &&
+      msg.dayKey === fixture.dayKey &&
+      typeof msg.teamDayGoals === 'number'
+    ) {
+      if (fixture.yourTeam.id === msg.teamId) {
+        league = {
+          ...currentLeague,
+          fixture: {
+            ...fixture,
+            yourGoals: msg.teamDayGoals,
+          },
+          ...(msg.honours ? {honours: msg.honours} : {}),
+        }
+      } else if (fixture.opponentTeam?.id === msg.teamId) {
+        league = {
+          ...currentLeague,
+          fixture: {
+            ...fixture,
+            opponentGoals: msg.teamDayGoals,
+          },
+          ...(msg.honours ? {honours: msg.honours} : {}),
+        }
+      } else if (msg.honours) {
+        league = {...currentLeague, honours: msg.honours}
+      }
+    } else if (currentLeague && msg.honours) {
+      league = {...currentLeague, honours: msg.honours}
+    }
+  }
+
+  return {teams, league}
+}
+
+function formatUnitLabel(count: number, unit: 'goals' | 'pts'): string {
+  if (unit === 'pts') return `${count} ${count === 1 ? 'pt' : 'pts'}`
+  return `${count} ${count === 1 ? 'goal' : 'goals'}`
+}
+
+/** Renders the separate Daily Twist Challenge button card under the Play match slot. */
+export function renderChallengeCard(
+  container: HTMLElement,
+  challenge: ChallengeSummary | null,
+  isLoggedIn: boolean,
+  onPlayChallenge: () => void,
+): void {
+  if (!challenge) {
+    container.replaceChildren()
+    renderCacheKeys.delete(container)
+    return
+  }
+  const {twist, bestScore, cleared, dayKey} = challenge
+  const key = `chal|${FEATURES.twistCards ? 1 : 0}|${dayKey}|${twist.id}|${twist.target}|${bestScore}|${cleared ? 1 : 0}|${isLoggedIn ? 1 : 0}`
+  if (renderCacheKeys.get(container) === key) return
+
+  container.replaceChildren()
+
+  const btn = document.createElement('button')
+  btn.type = 'button'
+  btn.className = 'challenge-card-btn'
+  btn.setAttribute('aria-label', `Play Daily Twist: ${twist.name}`)
+  btn.addEventListener('click', onPlayChallenge)
+
+  const meta = document.createElement('div')
+  meta.className = 'challenge-card-meta'
+
+  const badgeRow = document.createElement('div')
+  badgeRow.className = 'challenge-badge-row'
+  const dayTag = document.createElement('span')
+  dayTag.className = 'challenge-day-tag'
+  // With art, "Daily Twist" sits above the image and the weekday stays here.
+  dayTag.textContent = FEATURES.twistCards
+    ? twist.dayName
+    : `Daily Twist · ${twist.dayName}`
+  badgeRow.append(dayTag)
+  if (cleared) {
+    const okTag = document.createElement('span')
+    okTag.className = 'challenge-cleared-tag'
+    okTag.textContent = '✓ Cleared'
+    badgeRow.append(okTag)
+  }
+
+  const title = document.createElement('span')
+  title.className = 'challenge-title'
+  title.textContent = twist.name
+
+  const rule = document.createElement('span')
+  rule.className = 'challenge-rule'
+  rule.textContent = twist.shortRule
+
+  meta.append(badgeRow, title, rule)
+
+  const cta = document.createElement('div')
+  cta.className = 'challenge-cta'
+  const pill = document.createElement('span')
+  pill.className = 'challenge-target-pill'
+  pill.textContent = `Target ${formatUnitLabel(twist.target, twist.unit)}`
+  const sub = document.createElement('span')
+  sub.className = 'challenge-best-sub'
+  sub.textContent = isLoggedIn
+    ? bestScore > 0
+      ? `Best: ${formatUnitLabel(bestScore, twist.unit)}`
+      : 'Unlimited tries'
+    : 'Log in to save'
+  cta.append(pill, sub)
+
+  if (FEATURES.twistCards) {
+    const artCol = document.createElement('div')
+    artCol.className = 'challenge-art-col'
+    const label = document.createElement('span')
+    label.className = 'challenge-art-label'
+    label.textContent = 'Daily Twist'
+    artCol.append(label, createTwistCardArt(twist.id))
+    btn.append(artCol)
+  }
+  btn.append(meta, cta)
+  container.append(btn)
+  renderCacheKeys.set(container, key)
+}
+
+export const PLAY_INFO_DISMISSED_KEY = 'pawnalty-play-info-dismissed'
+
+type StorageLike = Pick<Storage, 'getItem' | 'setItem'>
+
+function resolveHintStorage(storage?: StorageLike | null): StorageLike | null {
+  if (storage !== undefined) return storage
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null
+  } catch {
+    return null
+  }
+}
+
+/** Returns true once the user has dismissed the Play-tab score hint banner. */
+export function readPlayInfoDismissed(storage?: StorageLike | null): boolean {
+  try {
+    return resolveHintStorage(storage)?.getItem(PLAY_INFO_DISMISSED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+/** Persists dismissal of the Play-tab score hint banner. */
+export function markPlayInfoDismissed(storage?: StorageLike | null): void {
+  try {
+    resolveHintStorage(storage)?.setItem(PLAY_INFO_DISMISSED_KEY, '1')
+  } catch {
+    // Ignore storage errors in restricted webviews.
+  }
 }
 
 /** Builds a matchup pairing your team against a background keeper for the pitch engine. */
@@ -36,6 +263,19 @@ export function buildPrimaryMatchPair(
     } satisfies TeamStanding)
 
   return {teamA: yourTeam, teamB: rival}
+}
+
+/** Round "G" badge for guests, who play without a subreddit team. */
+export function createGuestBadge(sizePx = 34): HTMLElement {
+  const badge = document.createElement('span')
+  badge.className = 'guest-g'
+  badge.textContent = 'G'
+  badge.setAttribute('role', 'img')
+  badge.setAttribute('aria-label', 'Guest')
+  badge.style.width = `${sizePx}px`
+  badge.style.height = `${sizePx}px`
+  badge.style.fontSize = `${Math.round(sizePx * 0.5)}px`
+  return badge
 }
 
 /** Renders the Play button card inside the Game Menu Play tab (no vs matchup). */
@@ -62,7 +302,9 @@ export function renderPlayButtonCard(
 
   const crestBox = document.createElement('div')
   crestBox.className = 'crest-square'
-  crestBox.append(createTeamBadgeElement(yourTeam, 34))
+  crestBox.append(
+    isLoggedIn ? createTeamBadgeElement(yourTeam, 34) : createGuestBadge(34),
+  )
 
   const meta = document.createElement('div')
   meta.className = 'play-solo-meta'
@@ -72,9 +314,9 @@ export function renderPlayButtonCard(
   const sub = document.createElement('span')
   sub.className = 'play-solo-sub'
   sub.textContent = isLoggedIn
-    ? `${formatFullGoals(yourTeam.goals)} team goals`
+    ? `${formatFullGoals(yourTeam.goals)} ${yourTeam.goals === 1 ? 'team goal' : 'team goals'}`
     : 'Guest mode'
-  meta.append(title, sub)
+  meta.append(title, ' ', sub)
 
   left.append(crestBox, meta)
 
@@ -214,7 +456,12 @@ export function renderLeagueMatchCard(
     leftName.textContent = fixture.yourTeam.name
     const leftScore = document.createElement('span')
     leftScore.className = 'league-team-score'
-    leftScore.textContent = formatFullGoals(fixture.yourGoals)
+    showNumber(
+      leftScore,
+      `league|${fixture.dayKey}|${fixture.yourTeam.id}`,
+      fixture.yourGoals,
+      formatFullGoals,
+    )
     leftInfo.append(leftName, leftScore)
     leftSide.append(leftInfo)
 
@@ -231,7 +478,12 @@ export function renderLeagueMatchCard(
     rightName.textContent = fixture.isGhost ? 'Yesterday Ghost' : oppVisual.name
     const rightScore = document.createElement('span')
     rightScore.className = 'league-team-score'
-    rightScore.textContent = formatFullGoals(fixture.opponentGoals)
+    showNumber(
+      rightScore,
+      `league|${fixture.dayKey}|opp|${fixture.opponentTeam?.id ?? 'ghost'}`,
+      fixture.opponentGoals,
+      formatFullGoals,
+    )
     rightInfo.append(rightName, rightScore)
     rightSide.append(rightInfo, createTeamBadgeElement(oppVisual, 30))
 
@@ -269,7 +521,11 @@ export function renderLeagueMatchCard(
   btnLeft.className = 'play-solo-left'
   const crestBox = document.createElement('div')
   crestBox.className = 'crest-square'
-  crestBox.append(createTeamBadgeElement(fixture?.yourTeam ?? yourTeam, 32))
+  crestBox.append(
+    isLoggedIn
+      ? createTeamBadgeElement(fixture?.yourTeam ?? yourTeam, 32)
+      : createGuestBadge(32),
+  )
   const meta = document.createElement('div')
   meta.className = 'play-solo-meta'
   const btnTitle = document.createElement('span')
@@ -279,8 +535,8 @@ export function renderLeagueMatchCard(
   btnSub.className = 'play-solo-sub'
   btnSub.textContent = fixture
     ? 'Goals count everywhere'
-    : `${formatFullGoals(yourTeam.goals)} lifetime goals`
-  meta.append(btnTitle, btnSub)
+    : `${formatFullGoals(yourTeam.goals)} ${yourTeam.goals === 1 ? 'lifetime goal' : 'lifetime goals'}`
+  meta.append(btnTitle, ' ', btnSub)
   btnLeft.append(crestBox, meta)
 
   const pill = document.createElement('span')
@@ -353,11 +609,24 @@ export function renderSideLeagueFixture(
   const scoresRow = document.createElement('div')
   scoresRow.className = 'side-fixture-scores'
   const leftLabel = document.createElement('span')
-  leftLabel.textContent = `${fixture.yourTeam.name} ${formatFullGoals(fixture.yourGoals)}`
+  const leftNum = document.createElement('span')
+  showNumber(
+    leftNum,
+    `side|${fixture.dayKey}|${fixture.yourTeam.id}`,
+    fixture.yourGoals,
+    formatFullGoals,
+  )
+  leftLabel.append(`${fixture.yourTeam.name} `, leftNum)
   const oppLabel = document.createElement('span')
-  oppLabel.textContent = fixture.isGhost
-    ? `Ghost ${formatFullGoals(fixture.opponentGoals)}`
-    : `${formatFullGoals(fixture.opponentGoals)} ${fixture.opponentTeam?.name ?? 'Rival'}`
+  const oppNum = document.createElement('span')
+  showNumber(
+    oppNum,
+    `side|${fixture.dayKey}|opp|${fixture.opponentTeam?.id ?? 'ghost'}`,
+    fixture.opponentGoals,
+    formatFullGoals,
+  )
+  if (fixture.isGhost) oppLabel.append('Ghost ', oppNum)
+  else oppLabel.append(oppNum, ` ${fixture.opponentTeam?.name ?? 'Rival'}`)
   scoresRow.append(leftLabel, oppLabel)
 
   const tug = buildTugOfWarBar(
@@ -481,22 +750,34 @@ export function renderLeagueTableView(
   const sigRows = snapshot.standings
     .map(
       r =>
-        `${r.rank}:${r.team.id}:${r.team.iconUrl ?? ''}:${r.p}:${r.w}:${r.d}:${r.l}:${r.pts}`,
+        `${r.rank}:${r.team.id}:${r.team.iconUrl ?? ''}:${r.team.stars ?? 0}:${r.team.lifetimeGoals ?? 0}:${r.p}:${r.w}:${r.d}:${r.l}:${r.pts}`,
     )
     .join(',')
   const extra = snapshot.userTeamRow
     ? `${snapshot.userTeamRow.rank}:${snapshot.userTeamRow.team.id}:${snapshot.userTeamRow.p}:${snapshot.userTeamRow.pts}`
     : ''
-  const key = `league-table|${snapshot.season}|${snapshot.dayOfWeek}|${snapshot.remainingFixtures}|${selectedTeamId ?? ''}|${sigRows}|${extra}`
+  const honours = snapshot.honours
+  const honSig = honours
+    ? `${honours.playerOfTheDay ?? ''}|${honours.goldenBoot?.username ?? ''}:${honours.goldenBoot?.goals ?? 0}|${honours.teamMvpUsername ?? ''}:${honours.teamMvpGoals}`
+    : ''
+  const key = `league-table|${snapshot.season}|${snapshot.dayOfWeek}|${snapshot.remainingFixtures}|${selectedTeamId ?? ''}|${sigRows}|${extra}|${honSig}`
   if (renderCacheKeys.get(container) === key) return
 
   container.replaceChildren()
 
   const head = document.createElement('div')
   head.className = 'league-table-head'
+  const titleRow = document.createElement('div')
+  titleRow.className = 'league-season-row'
+  const trophy = document.createElement('span')
+  trophy.className = 'league-season-trophy'
+  trophy.append(createChampionTrophy())
   const title = document.createElement('h3')
   title.className = 'league-season-title'
-  title.textContent = `Pawnalty League — Season ${snapshot.season}, Day ${snapshot.dayOfWeek} of ${LEAGUE_SEASON_DAYS}`
+  title.textContent = FEATURES.twistCards
+    ? `${seasonLabel(snapshot.season)} · Day ${snapshot.dayOfWeek} of ${LEAGUE_SEASON_DAYS}`
+    : `Pawnalty League — Season ${snapshot.season}, Day ${snapshot.dayOfWeek} of ${LEAGUE_SEASON_DAYS}`
+  titleRow.append(trophy, title)
 
   const weekBar = document.createElement('div')
   weekBar.className = 'season-week-bar'
@@ -517,8 +798,44 @@ export function renderLeagueTableView(
     cell.append(pill, lbl)
     weekBar.append(cell)
   }
-  head.append(title, weekBar)
+  head.append(titleRow, weekBar)
   container.append(head)
+
+  if (honours && (honours.goldenBoot || honours.teamMvpUsername)) {
+    const grid = document.createElement('div')
+    grid.className = 'honours-grid'
+    if (honours.goldenBoot) {
+      const card = document.createElement('div')
+      card.className = 'honour-card'
+      const lbl = document.createElement('span')
+      lbl.className = 'honour-lbl'
+      lbl.textContent = '🥾 Golden Boot'
+      const val = document.createElement('span')
+      val.className = 'honour-val'
+      val.textContent = `u/${honours.goldenBoot.username}`
+      const sub = document.createElement('span')
+      sub.className = 'honour-sub'
+      sub.textContent = `${honours.goldenBoot.goals} season ${honours.goldenBoot.goals === 1 ? 'goal' : 'goals'} · ${honours.goldenBoot.teamName ?? ''}`
+      card.append(lbl, val, sub)
+      grid.append(card)
+    }
+    if (honours.teamMvpUsername) {
+      const card = document.createElement('div')
+      card.className = 'honour-card'
+      const lbl = document.createElement('span')
+      lbl.className = 'honour-lbl'
+      lbl.textContent = '👑 Team MVP'
+      const val = document.createElement('span')
+      val.className = 'honour-val'
+      val.textContent = `u/${honours.teamMvpUsername}`
+      const sub = document.createElement('span')
+      sub.className = 'honour-sub'
+      sub.textContent = `${honours.teamMvpGoals} ${honours.teamMvpGoals === 1 ? 'goal' : 'goals'} this season`
+      card.append(lbl, val, sub)
+      grid.append(card)
+    }
+    container.append(grid)
+  }
 
   if (snapshot.standings.length === 0) {
     const empty = document.createElement('p')
@@ -581,10 +898,23 @@ export function renderHallOfFame(
     return
   }
 
-  const key = `hof|${selectedTeamId ?? ''}|${entries.map(e => `${e.rank}:${e.team.id}:${e.team.iconUrl ?? ''}:${e.titles}`).join(',')}`
+  const key = `hof|${selectedTeamId ?? ''}|${entries.map(e => `${e.rank}:${e.team.id}:${e.team.iconUrl ?? ''}:${e.team.stars ?? 0}:${e.team.lifetimeGoals ?? 0}:${e.titles}:${e.mvpUsername ?? ''}`).join(',')}`
   if (renderCacheKeys.get(container) === key) return
 
   container.replaceChildren()
+
+  if (FEATURES.twistCards) {
+    const champ = document.createElement('div')
+    champ.className = 'hof-champion'
+    const first = entries[0]
+    const label = document.createElement('span')
+    label.className = 'hof-champion-label'
+    label.textContent = first
+      ? `${SEASON_NAME} champion · ${first.team.name}`
+      : SEASON_NAME
+    champ.append(createChampionTrophy(), label)
+    container.append(champ)
+  }
 
   const list = document.createElement('div')
   list.className = 'hof-list'
@@ -602,9 +932,17 @@ export function renderHallOfFame(
     crestBox.className = 'crest-square is-sm'
     crestBox.append(createTeamBadgeElement(entry.team, 28))
 
+    const metaWrap = document.createElement('div')
+    metaWrap.className = 'hof-team-meta'
     const name = document.createElement('span')
     name.className = 'hof-team-name'
     name.textContent = entry.team.name
+    const mvpSub = document.createElement('span')
+    mvpSub.className = 'hof-mvp-sub'
+    mvpSub.textContent = entry.mvpUsername
+      ? `👑 MVP: u/${entry.mvpUsername}`
+      : '👑 MVP'
+    metaWrap.append(name, mvpSub)
 
     const titles = document.createElement('span')
     titles.className = 'hof-titles-badge'
@@ -614,7 +952,7 @@ export function renderHallOfFame(
       entry.titles === 1 ? '1 title' : `${entry.titles} titles`
     titles.append(countText)
 
-    row.append(rank, crestBox, name, titles)
+    row.append(rank, crestBox, metaWrap, titles)
     list.append(row)
   }
 
@@ -642,7 +980,7 @@ export function renderStandingsRows(
   }
 
   const sorted = [...teams].sort((a, b) => b.goals - a.goals)
-  const key = `standings|${selectedTeamId ?? ''}|${sorted.map(t => `${t.id}:${t.name}:${t.goals}:${t.color}:${t.accent}:${t.crestStyle}:${t.iconUrl ?? ''}`).join(',')}`
+  const key = `standings|${selectedTeamId ?? ''}|${sorted.map(t => `${t.id}:${t.name}:${t.goals}:${t.stars ?? 0}:${t.lifetimeGoals ?? 0}:${t.color}:${t.accent}:${t.crestStyle}:${t.iconUrl ?? ''}`).join(',')}`
   if (renderCacheKeys.get(container) === key) return
 
   container.replaceChildren()
@@ -666,7 +1004,12 @@ export function renderStandingsRows(
 
     const goals = document.createElement('span')
     goals.className = 'standings-goals'
-    goals.textContent = formatFullGoals(team.goals)
+    showNumber(
+      goals,
+      `${container.id}|goals|${team.id}`,
+      team.goals,
+      formatFullGoals,
+    )
 
     row.append(rank, crestBox, name, goals)
     container.append(row)
@@ -674,11 +1017,15 @@ export function renderStandingsRows(
   renderCacheKeys.set(container, key)
 }
 
+/** Which list is being rendered, so the same player in two lists animates separately. */
+let playerScope = ''
+
 function createLeaderboardPlayerRow(
   player: LeaderboardEntry,
   rankNumber: number,
   teamMap: ReadonlyMap<string, TeamConfig>,
   isSelf: boolean,
+  isMvp = false,
 ): HTMLDivElement {
   const row = document.createElement('div')
   row.className = `player-row${isSelf ? ' is-self' : ''}`
@@ -704,11 +1051,11 @@ function createLeaderboardPlayerRow(
 
   const name = document.createElement('span')
   name.className = 'player-name'
-  name.textContent = `u/${player.username}`
+  name.textContent = `${isMvp ? '👑 ' : ''}u/${player.username}`
 
   const score = document.createElement('span')
   score.className = 'player-score'
-  score.textContent = `${player.best}`
+  showNumber(score, `${playerScope}|score|${player.username}`, player.best)
 
   row.append(rank, dot, name, score)
   return row
@@ -735,9 +1082,11 @@ export function renderPersonalLeaderboard(
     currentUserRank: number | null
     currentUserBest: number
     currentUserTeamId: string | null
+    teamMvpUsername?: string | null
     emptyMessage?: string
   },
 ): void {
+  playerScope = container.id || 'players'
   if (players.length === 0) {
     const emptyMsg =
       opts.emptyMessage ?? 'No streaks posted yet — tap Play to kick off!'
@@ -752,8 +1101,9 @@ export function renderPersonalLeaderboard(
     return
   }
 
+  const mvpLower = opts.teamMvpUsername?.toLowerCase() ?? null
   const teamMap = new Map(teams.map(t => [t.id, t]))
-  const key = `lb|${opts.currentUsername ?? ''}|${opts.currentUserRank ?? ''}|${opts.currentUserBest}|${opts.currentUserTeamId ?? ''}|${players
+  const key = `lb|${opts.currentUsername ?? ''}|${opts.currentUserRank ?? ''}|${opts.currentUserBest}|${opts.currentUserTeamId ?? ''}|${mvpLower ?? ''}|${players
     .map(p => {
       const t = p.teamId ? teamMap.get(p.teamId) : undefined
       return `${p.username}:${p.best}:${p.teamId ?? ''}:${t?.color ?? ''}:${t?.name ?? ''}`
@@ -770,8 +1120,10 @@ export function renderPersonalLeaderboard(
       opts.currentUsername !== null &&
       player.username.toLowerCase() === opts.currentUsername.toLowerCase()
     if (isSelf) userInTopList = true
+    const isMvp =
+      mvpLower !== null && player.username.toLowerCase() === mvpLower
     container.append(
-      createLeaderboardPlayerRow(player, idx + 1, teamMap, isSelf),
+      createLeaderboardPlayerRow(player, idx + 1, teamMap, isSelf, isMvp),
     )
   })
 
@@ -781,6 +1133,8 @@ export function renderPersonalLeaderboard(
     opts.currentUserRank !== null &&
     opts.currentUserRank > players.length
   ) {
+    const isSelfMvp =
+      mvpLower !== null && opts.currentUsername.toLowerCase() === mvpLower
     container.append(createEllipsisRow())
     container.append(
       createLeaderboardPlayerRow(
@@ -792,6 +1146,7 @@ export function renderPersonalLeaderboard(
         opts.currentUserRank,
         teamMap,
         true,
+        isSelfMvp,
       ),
     )
     container.append(createEllipsisRow())
