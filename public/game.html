@@ -40,13 +40,59 @@
         <section id="screen-menu" class="screen">
           <header class="menu-header-wrap">
             <canvas id="menu-header-canvas"></canvas>
-            <button
-              id="menu-close-btn"
-              type="button"
-              class="circle-x-btn"
-              aria-label="Close menu"
-            ></button>
+            <div class="menu-top-controls">
+              <span id="menu-fp-chip" class="fp-chip hidden"
+                >FP — Log in to earn</span
+              >
+              <button
+                id="menu-settings-btn"
+                type="button"
+                class="circle-icon-btn"
+                aria-label="Settings"
+                aria-haspopup="true"
+                aria-expanded="false"
+              ></button>
+              <button
+                id="menu-mute-btn"
+                type="button"
+                class="circle-icon-btn"
+                aria-label="Toggle sound"
+              ></button>
+              <button
+                id="menu-close-btn"
+                type="button"
+                class="circle-icon-btn"
+                aria-label="Close menu"
+              ></button>
+            </div>
           </header>
+
+          <div
+            id="menu-settings-panel"
+            class="settings-panel hidden"
+            role="menu"
+            aria-label="Settings"
+          >
+            <button
+              id="menu-change-team-btn"
+              type="button"
+              class="settings-row hidden"
+              role="menuitem"
+            >
+              <span>Change team</span>
+              <span aria-hidden="true">›</span>
+            </button>
+            <button
+              id="menu-winter-btn"
+              type="button"
+              class="settings-row"
+              role="menuitemcheckbox"
+              aria-checked="true"
+            >
+              <span>❄ Winter skin</span>
+              <span id="menu-winter-state" class="settings-state">On</span>
+            </button>
+          </div>
 
           <nav class="menu-tabs" aria-label="Game menu tabs">
             <button id="tab-results" type="button" class="menu-tab-btn">
@@ -57,6 +103,9 @@
             </button>
             <button id="tab-standings" type="button" class="menu-tab-btn">
               Standings
+            </button>
+            <button id="tab-browse" type="button" class="menu-tab-btn">
+              Browse
             </button>
           </nav>
 
@@ -74,19 +123,12 @@
                 </button>
               </div>
 
-              <div id="menu-team-card" class="your-team-card">
+              <div id="menu-team-card" class="your-team-card hidden">
                 <div id="menu-team-badge" class="your-team-badge"></div>
                 <div class="your-team-info">
                   <span id="menu-team-label" class="your-team-label"></span>
                   <span id="menu-team-name" class="your-team-name"></span>
                 </div>
-                <button
-                  id="menu-change-team-btn"
-                  type="button"
-                  class="change-team-btn hidden"
-                >
-                  Change team
-                </button>
               </div>
 
               <div id="play-info-row" class="info-banner">
@@ -135,7 +177,7 @@
 
               <div
                 class="section-header-row"
-                style="margin-top: 10px; margin-bottom: 8px;"
+                style="margin-top: 0; margin-bottom: 8px;"
               >
                 <h2 class="section-title">Play a match</h2>
                 <div class="results-mode-switch">
@@ -159,49 +201,38 @@
               </div>
 
               <div id="match-cards-list" class="match-list"></div>
+              <button
+                id="tomorrow-chip"
+                type="button"
+                class="tomorrow-chip hidden"
+              ></button>
+              <div id="market-pick-row" class="market-pick-row hidden"></div>
+              <div id="underdog-banner" class="underdog-banner hidden"></div>
+              <section id="also-live" class="also-live"></section>
+              <div id="play-extras" class="play-extras">
+                <div id="challenge-card-slot" class="challenge-card-slot"></div>
+                <div
+                  id="menu-creator-stats"
+                  class="creator-stats-strip hidden"
+                ></div>
+                <button
+                  id="open-builder-btn"
+                  type="button"
+                  class="open-builder-btn"
+                >
+                  + Create Shootout
+                </button>
+              </div>
+              <div class="play-bottom-space" aria-hidden="true"></div>
             </div>
 
             <!-- STANDINGS TAB -->
             <div id="panel-standings" class="menu-tab-panel hidden">
-              <div id="standings-info-row" class="info-banner">
-                <svg
-                  class="info-trophy"
-                  width="22"
-                  height="22"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                >
-                  <title>Trophy</title>
-                  <path
-                    d="M7 4h10v6a5 5 0 0 1-10 0V4Z"
-                    fill="#ffc83d"
-                    stroke="#1a2a6b"
-                    stroke-width="2"
-                  />
-                  <rect x="10" y="15" width="4" height="4" fill="#ffc83d" />
-                  <rect
-                    x="7"
-                    y="19"
-                    width="10"
-                    height="2.5"
-                    rx="1"
-                    fill="#ffc83d"
-                  />
-                </svg>
-                <span
-                  >See which subreddits are leading and how many goals fans have
-                  scored.</span
-                >
-              </div>
-
               <div
                 class="section-header-row"
-                style="margin-top: 12px; margin-bottom: 10px;"
+                style="margin-top: 2px; margin-bottom: 10px;"
               >
-                <h2 id="standings-panel-title" class="section-title">
-                  Standings
-                </h2>
-                <div class="results-mode-switch">
+                <div class="results-mode-switch is-full">
                   <button
                     id="standings-view-overall-btn"
                     type="button"
@@ -237,6 +268,10 @@
                 <div id="standings-rows" class="standings-list"></div>
               </div>
               <div id="league-panel-view" class="hidden"></div>
+              <div
+                id="league-predictors"
+                class="league-predictors hidden"
+              ></div>
               <div id="hof-panel-view" class="hidden"></div>
             </div>
 
@@ -270,6 +305,61 @@
               </div>
               <div id="results-total-list" class="player-list"></div>
               <div id="results-max-list" class="player-list hidden"></div>
+            </div>
+
+            <!-- BROWSE TAB -->
+            <div id="panel-browse" class="menu-tab-panel hidden">
+              <div
+                class="section-header-row"
+                style="margin-top: 2px; margin-bottom: 10px;"
+              >
+                <div class="results-mode-switch is-full">
+                  <button
+                    id="browse-sort-hot"
+                    type="button"
+                    class="results-mode-btn is-active"
+                    aria-pressed="true"
+                  >
+                    Hot today
+                  </button>
+                  <button
+                    id="browse-sort-new"
+                    type="button"
+                    class="results-mode-btn"
+                    aria-pressed="false"
+                  >
+                    New
+                  </button>
+                  <button
+                    id="browse-sort-brutal"
+                    type="button"
+                    class="results-mode-btn"
+                    aria-pressed="false"
+                  >
+                    Brutal
+                  </button>
+                </div>
+              </div>
+              <div id="browse-list" class="browse-list"></div>
+              <div id="browse-pager" class="browse-pager hidden">
+                <button
+                  id="browse-prev-btn"
+                  type="button"
+                  class="browse-page-btn"
+                >
+                  ‹ Prev
+                </button>
+                <span id="browse-page-label" class="browse-page-label"
+                  >Page 1</span
+                >
+                <button
+                  id="browse-next-btn"
+                  type="button"
+                  class="browse-page-btn"
+                >
+                  Next ›
+                </button>
+              </div>
             </div>
           </div>
         </section>
@@ -365,6 +455,18 @@
 
         <!-- PLAY SCREEN & GAME OVER OVERLAY -->
         <section id="screen-play" class="screen play-screen hidden">
+          <div id="go-streak-row" class="go-streak-row hidden">
+            <span id="go-streak-pill" class="streak-pill"></span>
+            <span
+              id="go-challenge-pill"
+              class="go-challenge-pill hidden"
+            ></span>
+            <span
+              id="go-streak-celebration"
+              class="streak-celebration-pill hidden"
+            ></span>
+          </div>
+
           <div class="play-top-controls">
             <button
               id="play-mute-btn"
@@ -382,22 +484,69 @@
 
           <div id="new-best-pill" class="new-best-pill hidden">NEW BEST!</div>
 
+          <div
+            id="first-shot-hint"
+            class="first-shot-hint hidden"
+            aria-hidden="true"
+          >
+            <span class="fsh-hand">
+              <svg width="44" height="52" viewBox="0 0 44 52" fill="none">
+                <title>Swipe up</title>
+                <path
+                  d="M16 24V8a4 4 0 0 1 8 0v14l2-1a4 4 0 0 1 6 2l1 1a4 4 0 0 1 5 3v10c0 8-5 14-14 14s-13-5-15-10l-4-9a3.5 3.5 0 0 1 6-3l5 6Z"
+                  fill="rgba(255,255,255,0.88)"
+                  stroke="#8be4ff"
+                  stroke-width="2.2"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </span>
+            <span class="fsh-label">Swipe up to shoot</span>
+          </div>
+
           <canvas id="pitch-crowd-canvas" aria-hidden="true"></canvas>
           <canvas id="pitch-canvas" aria-label="Pawnalty pitch"></canvas>
 
-          <div id="gameover-overlay" class="gameover-overlay hidden">
-            <div id="go-team-pill" class="go-team-pill">
-              <div id="go-team-badge" class="go-team-badge"></div>
-              <span id="go-team-name" class="go-team-name">r/memes</span>
-              <button
-                id="go-change-team-btn"
-                type="button"
-                class="go-change-team-btn hidden"
-              >
-                Change team
-              </button>
+          <div
+            id="revive-overlay"
+            class="revive-overlay hidden"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="revive-title"
+          >
+            <div class="revive-card">
+              <div class="revive-header">
+                <span id="revive-title" class="revive-title">Revive?</span>
+                <span id="revive-countdown-badge" class="revive-countdown"
+                  >5s</span
+                >
+              </div>
+              <p class="revive-sub">
+                Keep your goals &amp; current keeper speed going!
+              </p>
+              <div class="revive-timer-track">
+                <div id="revive-timer-fill" class="revive-timer-fill"></div>
+              </div>
+              <div class="revive-actions">
+                <button
+                  id="revive-accept-btn"
+                  type="button"
+                  class="revive-accept-btn"
+                >
+                  Revive (1 left)
+                </button>
+                <button
+                  id="revive-decline-btn"
+                  type="button"
+                  class="revive-decline-btn"
+                >
+                  End run
+                </button>
+              </div>
             </div>
+          </div>
 
+          <div id="gameover-overlay" class="gameover-overlay hidden">
             <div class="go-stats-cols">
               <div>
                 <span class="go-stat-label">Total goals</span>
@@ -410,6 +559,8 @@
             </div>
 
             <p id="go-league-line" class="go-league-line hidden"></p>
+            <div id="go-market-row" class="market-pick-row hidden"></div>
+            <div id="go-underdog-banner" class="underdog-banner hidden"></div>
 
             <div class="go-btn-pair">
               <button
@@ -433,15 +584,15 @@
               type="button"
               class="go-view-standings-link"
             >
-              View standings ›
+              Go to menu ›
             </button>
 
             <button
-              id="go-subscribe-btn"
+              id="go-back-builder-btn"
               type="button"
-              class="go-subscribe-btn hidden"
+              class="go-back-builder-btn hidden"
             >
-              Join community
+              Back to Builder
             </button>
 
             <div class="go-status-row">
@@ -526,14 +677,399 @@
               <span id="hud-plus-badge" class="plus-badge hidden">+0</span>
               <div id="hud-left-crest" class="crest-square is-sm"></div>
               <span id="hud-left-total" class="hud-goal-num">0</span>
+              <span
+                id="hud-rank-up"
+                class="hud-rank-up hidden"
+                title="Passed higher team"
+                >▲</span
+              >
             </div>
 
-            <div class="hud-team-side">
+            <button
+              id="go-subscribe-btn"
+              type="button"
+              class="go-subscribe-btn hidden"
+            >
+              Subscribe
+            </button>
+
+            <div id="hud-right-side" class="hud-team-side">
               <span id="hud-right-total" class="hud-goal-num">0</span>
               <div id="hud-right-crest" class="crest-square is-sm"></div>
             </div>
           </footer>
         </section>
+
+        <!-- SHOOTOUT POST LANDING SCREEN -->
+        <section id="screen-shootout" class="screen shootout-screen hidden">
+          <header class="shootout-top-bar">
+            <div class="shootout-badge-group">
+              <span class="shootout-badge">⚡ Custom Shootout</span>
+              <span id="shootout-diff-badge" class="diff-badge is-new"
+                >New</span
+              >
+            </div>
+            <div class="shootout-top-actions">
+              <button
+                id="shootout-more-btn"
+                type="button"
+                class="shootout-home-btn hidden"
+                aria-label="Manage this shootout"
+                aria-haspopup="true"
+                aria-expanded="false"
+              >
+                ⋯
+              </button>
+              <button
+                id="shootout-home-btn"
+                type="button"
+                class="shootout-home-btn"
+              >
+                All modes ›
+              </button>
+            </div>
+          </header>
+
+          <div
+            id="shootout-more-menu"
+            class="settings-panel hidden"
+            role="menu"
+            aria-label="Manage this shootout"
+          >
+            <button
+              id="shootout-edit-btn"
+              type="button"
+              class="settings-row"
+              role="menuitem"
+            >
+              <span>Edit</span><span aria-hidden="true">›</span>
+            </button>
+            <button
+              id="shootout-delete-btn"
+              type="button"
+              class="settings-row"
+              role="menuitem"
+            >
+              <span>Delete</span><span aria-hidden="true">›</span>
+            </button>
+          </div>
+
+          <div class="shootout-body">
+            <div id="shootout-hero" class="shootout-hero-card">
+              <p
+                id="shootout-updated-banner"
+                class="shootout-updated-banner hidden"
+              >
+                <span>Updated version available</span>
+                <button
+                  id="shootout-updated-btn"
+                  type="button"
+                  class="shootout-copy-btn"
+                >
+                  Open ›
+                </button>
+              </p>
+              <p id="shootout-deleted-msg" class="shootout-deleted-msg hidden">
+                This shootout was deleted by its creator or a moderator.
+              </p>
+              <h1 id="shootout-title" class="shootout-title">
+                Custom Shootout
+              </h1>
+              <p id="shootout-creator" class="shootout-creator">by u/player</p>
+              <p
+                id="shootout-remix-meta"
+                class="shootout-remix-meta hidden"
+              ></p>
+              <p id="shootout-rules-line" class="shootout-rules-line"></p>
+              <div class="shootout-code-row">
+                <span id="shootout-share-code" class="shootout-share-code"
+                  >PWN-...</span
+                >
+                <button
+                  id="shootout-copy-code-btn"
+                  type="button"
+                  class="shootout-copy-btn"
+                >
+                  Copy code
+                </button>
+              </div>
+              <div class="shootout-stats-pills">
+                <span id="shootout-clear-rate" class="shootout-stat-pill"
+                  >New · 0 tries</span
+                >
+                <span id="shootout-creator-best" class="shootout-stat-pill"
+                  >Creator's best: 1</span
+                >
+              </div>
+              <p id="shootout-your-best" class="shootout-your-best"></p>
+              <div class="shootout-hero-actions">
+                <button
+                  id="shootout-play-btn"
+                  type="button"
+                  class="shootout-play-btn"
+                >
+                  Play Shootout
+                </button>
+                <button
+                  id="shootout-thread-btn"
+                  type="button"
+                  class="shootout-remix-btn hidden"
+                >
+                  Open thread 💬
+                </button>
+                <button
+                  id="shootout-remix-btn"
+                  type="button"
+                  class="shootout-remix-btn"
+                >
+                  Remix
+                </button>
+              </div>
+            </div>
+
+            <div class="shootout-lb-section">
+              <div class="standings-cols">
+                <span>Top players</span>
+                <span>Score</span>
+              </div>
+              <div id="shootout-lb-list" class="shootout-lb-list"></div>
+            </div>
+          </div>
+
+          <div
+            id="delete-confirm-modal"
+            class="share-modal-backdrop hidden"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-modal-title"
+          >
+            <div class="share-modal-card">
+              <h2 id="delete-modal-title" class="share-modal-title">
+                Delete this shootout?
+              </h2>
+              <p class="share-account-line">Scores will be removed.</p>
+              <p id="delete-modal-error" class="share-modal-error hidden"></p>
+              <div class="share-modal-actions">
+                <button
+                  id="delete-cancel-btn"
+                  type="button"
+                  class="share-cancel-btn"
+                >
+                  Cancel
+                </button>
+                <button
+                  id="delete-confirm-btn"
+                  type="button"
+                  class="share-confirm-btn"
+                >
+                  Delete
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SHOOTOUT BUILDER SCREEN -->
+        <section id="screen-builder" class="screen builder-screen hidden">
+          <header class="builder-top-bar">
+            <span class="builder-header-title">Shootout Builder</span>
+            <input
+              id="builder-name-input"
+              type="text"
+              class="builder-name-input"
+              maxlength="30"
+              placeholder="Name (auto)"
+              aria-label="Shootout name"
+              autocomplete="off"
+            >
+            <button
+              id="builder-code-toggle-btn"
+              type="button"
+              class="builder-cancel-btn"
+              aria-expanded="false"
+              aria-controls="builder-code-row"
+            >
+              Code
+            </button>
+            <button
+              id="builder-cancel-btn"
+              type="button"
+              class="builder-cancel-btn"
+            >
+              Cancel
+            </button>
+          </header>
+
+          <div class="builder-meta-strip">
+            <p
+              id="builder-remix-banner"
+              class="builder-remix-banner hidden"
+            ></p>
+            <p id="builder-summary-line" class="builder-summary-line"></p>
+            <p id="builder-name-err" class="builder-name-err hidden"></p>
+            <div id="builder-code-row" class="builder-code-row hidden">
+              <input
+                id="builder-code-input"
+                type="text"
+                class="builder-code-input"
+                maxlength="36"
+                placeholder="Load code (PWN-...)"
+                autocomplete="off"
+              >
+              <button
+                id="builder-code-load-btn"
+                type="button"
+                class="builder-code-load-btn"
+              >
+                Load code
+              </button>
+            </div>
+            <p id="builder-code-err" class="builder-name-err hidden"></p>
+            <p id="builder-current-code" class="builder-current-code"></p>
+          </div>
+
+          <div class="builder-tabs" role="tablist" aria-label="Knob groups">
+            <button
+              id="builder-tab-keeper"
+              type="button"
+              class="builder-tab-btn is-active"
+              role="tab"
+              aria-selected="true"
+            >
+              Keeper
+            </button>
+            <button
+              id="builder-tab-goal"
+              type="button"
+              class="builder-tab-btn"
+              role="tab"
+              aria-selected="false"
+            >
+              Goal
+            </button>
+            <button
+              id="builder-tab-ball"
+              type="button"
+              class="builder-tab-btn"
+              role="tab"
+              aria-selected="false"
+            >
+              Ball
+            </button>
+            <button
+              id="builder-tab-rules"
+              type="button"
+              class="builder-tab-btn"
+              role="tab"
+              aria-selected="false"
+            >
+              Rules
+            </button>
+          </div>
+
+          <div id="builder-knobs-body" class="builder-knobs-body"></div>
+
+          <footer class="builder-footer">
+            <p id="builder-clear-gate" class="builder-clear-gate">
+              Test &amp; beat your target score once to unlock Post.
+            </p>
+            <div class="builder-footer-actions">
+              <button
+                id="builder-random-btn"
+                type="button"
+                class="builder-secondary-btn"
+              >
+                Randomize
+              </button>
+              <button
+                id="builder-test-btn"
+                type="button"
+                class="builder-test-btn"
+              >
+                Test
+              </button>
+              <button
+                id="builder-post-btn"
+                type="button"
+                class="builder-post-btn"
+                disabled
+              >
+                Post
+              </button>
+            </div>
+          </footer>
+        </section>
+        <!-- FAN POINTS MARKET SHEET -->
+        <div
+          id="market-modal"
+          class="tomorrow-backdrop hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="market-title"
+        >
+          <div class="tomorrow-card market-card">
+            <div class="tomorrow-head">
+              <h2 id="market-title" class="tomorrow-title market-title">
+                Match
+              </h2>
+              <button
+                id="market-close-btn"
+                type="button"
+                class="share-modal-close"
+                aria-label="Close"
+              >
+                ✕
+              </button>
+            </div>
+            <div class="tomorrow-clock">
+              <span id="market-lock" class="market-lock">--</span>
+              <span id="market-balance" class="market-balance"></span>
+            </div>
+            <div id="market-outcomes" class="market-outcomes"></div>
+            <p id="market-mine" class="tomorrow-row hidden"></p>
+            <div id="market-stakes" class="market-stakes"></div>
+            <p id="market-error" class="share-modal-error hidden"></p>
+            <p id="market-disclaimer" class="market-disclaimer"></p>
+          </div>
+        </div>
+
+        <!-- TOMORROW CARD (shown at most once per UTC day, at an exit point) -->
+        <div
+          id="tomorrow-modal"
+          class="tomorrow-backdrop hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="tomorrow-title"
+        >
+          <div class="tomorrow-card">
+            <div class="tomorrow-head">
+              <h2 id="tomorrow-title" class="tomorrow-title">Tomorrow</h2>
+              <button
+                id="tomorrow-close-btn"
+                type="button"
+                class="share-modal-close"
+                aria-label="Close"
+              >
+                ✕
+              </button>
+            </div>
+            <p id="tomorrow-matchup" class="tomorrow-matchup"></p>
+            <p id="tomorrow-projected-note" class="tomorrow-note hidden"></p>
+            <div class="tomorrow-clock">
+              <span class="tomorrow-clock-label">Next match day in</span>
+              <span id="tomorrow-countdown" class="tomorrow-countdown">--</span>
+            </div>
+            <ul class="tomorrow-rows">
+              <li id="tomorrow-streak" class="tomorrow-row"></li>
+              <li id="tomorrow-freeze" class="tomorrow-row hidden"></li>
+              <li id="tomorrow-revive" class="tomorrow-row"></li>
+              <li id="tomorrow-prediction" class="tomorrow-row hidden"></li>
+            </ul>
+            <button id="tomorrow-done-btn" type="button" class="tomorrow-done">
+              Got it
+            </button>
+          </div>
+        </div>
       </div>
 
       <aside
