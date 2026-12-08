@@ -142,3 +142,5 @@ npm run preview
 | `npm run format`   | Auto-format and fix Biome lint issues                             |
 | `npm run clean`    | Remove generated `dist/` and `public/*.js*` bundles               |
 | `npm run publish`  | Clean, build, and submit app for Reddit review                    |
+
+Devvit Journeys wired: App.Ready, Start on first kick, Progress per shot, Interactions for share/builder/league, End with score. Data appears after app review.

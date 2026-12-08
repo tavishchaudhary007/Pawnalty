@@ -3,6 +3,7 @@ import * as esbuild from 'esbuild'
 // Cross-platform esbuild watcher for `devvit playtest` without `shell: true`.
 const clientCtx = await esbuild.context({
   bundle: true,
+  define: {__DEV__: 'true'},
   entryPoints: ['src/client/splash.ts', 'src/client/game.ts'],
   format: 'esm',
   logLevel: 'warning',

@@ -18,10 +18,12 @@
   "server": {},
   "permissions": {
     "redis": true,
+    "realtime": true,
+    "journeys": true,
     "reddit": {
       "enable": true,
       "scope": "user",
-      "asUser": ["SUBMIT_COMMENT", "SUBSCRIBE_TO_SUBREDDIT"]
+      "asUser": ["SUBMIT_COMMENT", "SUBSCRIBE_TO_SUBREDDIT", "SUBMIT_POST"]
     }
   },
   "menu": {
@@ -38,6 +40,50 @@
         "forUserType": "moderator",
         "location": "subreddit",
         "endpoint": "/internal/on/menu/league-matchmaking"
+      },
+      {
+        "label": "Pawnalty: Set fake date / offset",
+        "description": "Override effective UTC day or offset for testing",
+        "forUserType": "moderator",
+        "location": "subreddit",
+        "endpoint": "/internal/on/menu/mod-date"
+      },
+      {
+        "label": "Pawnalty: Force today's twist",
+        "description": "Override today's Daily Twist challenge mode",
+        "forUserType": "moderator",
+        "location": "subreddit",
+        "endpoint": "/internal/on/menu/mod-twist"
+      },
+      {
+        "label": "Pawnalty: Grant streak / revives",
+        "description": "Set a player's play streak days and revive tokens",
+        "forUserType": "moderator",
+        "location": "subreddit",
+        "endpoint": "/internal/on/menu/mod-grant"
+      },
+      {
+        "label": "Pawnalty: End season now",
+        "description": "Settle the current 7-day season, crown champion/MVP, and advance to Season+1",
+        "forUserType": "moderator",
+        "location": "subreddit",
+        "endpoint": "/internal/on/menu/mod-end-season"
+      },
+      {
+        "label": "Pawnalty: Backfill today's recap",
+        "description": "Post the daily question, rivalries and Called it under the sticky comment",
+        "forUserType": "moderator",
+        "location": "post",
+        "postFilter": "currentApp",
+        "endpoint": "/internal/on/menu/backfill-recap"
+      },
+      {
+        "label": "Pawnalty: Promote Shootout as Tomorrow's Twist",
+        "description": "Feature this Shootout post as tomorrow's UTC Daily Twist challenge",
+        "forUserType": "moderator",
+        "location": "post",
+        "postFilter": "currentApp",
+        "endpoint": "/internal/on/menu/mod-promote-shootout"
       }
     ]
   },
@@ -50,7 +96,10 @@
     }
   },
   "forms": {
-    "createMatchForm": "/internal/on/form/create-match"
+    "createMatchForm": "/internal/on/form/create-match",
+    "modDateForm": "/internal/on/form/mod-date",
+    "modTwistForm": "/internal/on/form/mod-twist",
+    "modGrantForm": "/internal/on/form/mod-grant"
   },
   "triggers": {
     "onAppInstall": "/internal/on/app/install",

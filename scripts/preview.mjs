@@ -1,8 +1,9 @@
 import {readFile, stat} from 'node:fs/promises'
 import {createServer} from 'node:http'
 import path from 'node:path'
-import {reddit, redis, runWithContext} from '@devvit/web/server'
+import {realtime, reddit, redis, runWithContext} from '@devvit/web/server'
 import * as esbuild from 'esbuild'
+import {dbModSetTwistOverride} from '../src/server/db.ts'
 import {onReq} from '../src/server/server.ts'
 import {DEFAULT_TEAMS} from '../src/shared/api.ts'
 
@@ -27,6 +28,7 @@ const MIME_TYPES = {
 const kvStore = new Map()
 const hashStore = new Map()
 const zsetStore = new Map()
+const previewPostData = new Map()
 
 function getOrCreateHash(key) {
   let map = hashStore.get(key)
@@ -60,6 +62,8 @@ function installLocalMocks() {
     }
   }
   redis.expire = async () => {}
+  // No transactions in the shim; market helpers then take the direct-write path.
+  redis.watch = undefined
   redis.incrBy = async (key, value) => {
     const next = Number(kvStore.get(key) ?? 0) + value
     kvStore.set(key, `${next}`)
@@ -158,13 +162,55 @@ function installLocalMocks() {
     }
     return removed
   }
+  redis.zRemRangeByRank = async (key, start, stop) => {
+    const map = zsetStore.get(key)
+    if (!map) return 0
+    const entries = [...map.entries()].sort((a, b) => a[1] - b[1])
+    const s = start < 0 ? Math.max(0, entries.length + start) : start
+    const e = stop < 0 ? entries.length + stop : stop
+    let removed = 0
+    for (let i = s; i <= e && i < entries.length; i++) {
+      const entry = entries[i]
+      if (entry && map.delete(entry[0])) removed += 1
+    }
+    return removed
+  }
 
+  reddit.getSubredditInfoByName = async name => {
+    const clean = name.trim().replace(/^\/?r\//i, '')
+    return {
+      id: `t5_${clean.toLowerCase()}`,
+      name: clean,
+      type: 'public',
+      isNsfw: false,
+      isQuarantined: false,
+    }
+  }
+  reddit.getSubredditStyles = async () => ({icon: ''})
+  reddit.getSubredditByName = async name => ({
+    id: `t5_${name.toLowerCase()}`,
+    name,
+    settings: {},
+  })
   reddit.submitComment = async opts => ({
     id: `t1_local_${Date.now()}`,
     text: 'text' in opts ? opts.text : '',
     distinguish: async () => {},
   })
+  reddit.submitCustomPost = async opts => {
+    const id = `t3_local_${Date.now()}`
+    if (opts.postData) {
+      previewPostData.set(id, opts.postData)
+    }
+    return {
+      id,
+      title: opts.title,
+      url: `http://${HOST}:${PORT}/game.html?postId=${id}`,
+    }
+  }
+  reddit.setUserFlair = async () => {}
   reddit.subscribeToCurrentSubreddit = async () => {}
+  realtime.send = async () => {}
 
   // Seed realistic starter subreddit goals & top streaks for local preview.
   const teamTotals = getOrCreateHash(`post:${POST_ID}:team_totals`)
@@ -296,10 +342,28 @@ async function handleRequest(req, res) {
   const pathname = url.pathname
 
   if (pathname.startsWith('/api/') || pathname.startsWith('/internal/')) {
+    let activePostId = url.searchParams.get('postId') || ''
+    let guest =
+      url.searchParams.get('guest') === '1' ||
+      /(?:^|;\s*)preview_guest=1/.test(req.headers.cookie ?? '')
+    if ((!activePostId || !guest) && req.headers.referer) {
+      try {
+        const ref = new URL(req.headers.referer)
+        activePostId = activePostId || ref.searchParams.get('postId') || ''
+        guest = guest || ref.searchParams.get('guest') === '1'
+      } catch {
+        // Keep the values from the request URL.
+      }
+    }
+    const postId = activePostId || POST_ID
+    const postData = previewPostData.get(postId)
     await runWithContext(
       {
-        postId: POST_ID,
-        username: 'local_kicker',
+        postId,
+        ...(postData ? {postData} : {}),
+        ...(guest
+          ? {}
+          : {userId: 't2_local_kicker', username: 'local_kicker'}),
         subredditName: 'pawnalty_dev',
       },
       () => onReq(req, res),
@@ -318,6 +382,24 @@ async function handleRequest(req, res) {
     return
   }
 
+  if (pathname === '/game.html' && url.searchParams.has('twist')) {
+    const w = Number(url.searchParams.get('twist') ?? '0')
+    await runWithContext(
+      {
+        postId: POST_ID,
+        userId: 't2_local_kicker',
+        username: 'local_kicker',
+        subredditName: 'pawnalty_dev',
+      },
+      () => dbModSetTwistOverride(w),
+    )
+  }
+
+  if (pathname === '/game.html' && url.searchParams.get('guest') === '1') {
+    res.setHeader('Set-Cookie', 'preview_guest=1; Path=/; SameSite=Lax')
+  } else if (pathname === '/game.html') {
+    res.setHeader('Set-Cookie', 'preview_guest=; Path=/; Max-Age=0')
+  }
   await serveStaticFile(pathname, res)
 }
 

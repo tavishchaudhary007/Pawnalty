@@ -6,8 +6,8 @@
   "type": "module",
   "scripts": {
     "build": "npm run build:client:prod && npm run build:server:prod",
-    "build:client": "esbuild --bundle --log-level=warning --sourcemap=linked --target=es2023 --format=esm --outdir=public --platform=browser src/client/splash.ts src/client/game.ts",
-    "build:client:prod": "node -e \"import('node:fs').then(fs=>{fs.rmSync('public/game.js.map',{force:true});fs.rmSync('public/splash.js.map',{force:true})})\" && esbuild --bundle --log-level=warning --target=es2023 --format=esm --outdir=public --platform=browser --metafile=dist/client.meta.json --minify src/client/splash.ts src/client/game.ts",
+    "build:client": "esbuild --bundle --log-level=warning --sourcemap=linked --target=es2023 --format=esm --define:__DEV__=true --outdir=public --platform=browser src/client/splash.ts src/client/game.ts",
+    "build:client:prod": "node -e \"import('node:fs').then(fs=>{fs.rmSync('public/game.js.map',{force:true});fs.rmSync('public/splash.js.map',{force:true})})\" && esbuild --bundle --log-level=warning --target=es2023 --format=esm --outdir=public --platform=browser --define:__DEV__=false --metafile=dist/client.meta.json --minify src/client/splash.ts src/client/game.ts",
     "build:server": "esbuild --bundle --log-level=warning --sourcemap=linked --target=es2023 --format=cjs --outdir=dist/server --platform=node src/server/index.ts",
     "build:server:prod": "npm run build:server -- --metafile=dist/server.meta.json --minify",
     "clean": "node scripts/clean.mjs",
@@ -24,6 +24,7 @@
   "devDependencies": {
     "@biomejs/biome": "^2.6.6",
     "@devvit/web": "0.15.6",
+    "@types/express": "5.0.6",
     "@types/node": "^24.10.0",
     "devvit": "0.15.6",
     "esbuild": "^0.28.2",
@@ -31,5 +32,9 @@
   },
   "engines": {
     "node": ">=24.0.0"
+  },
+  "dependencies": {
+    "@devvit/analytics": "0.15.6",
+    "express": "5.3.0"
   }
 }
