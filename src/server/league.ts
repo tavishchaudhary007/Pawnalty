@@ -1,8 +1,13 @@
 import {
   GHOST_MIN_TARGET,
   LEAGUE_SEASON_DAYS,
+  type LeagueStandingRow,
   type LeagueTeamRecord,
 } from '../shared/api.ts'
+import {buildRivalryLines, pickDailyQuestion} from '../shared/community.ts'
+import {FEATURES} from '../shared/features.ts'
+import {seasonShort} from '../shared/season.ts'
+import {STREAK_TUNING, type TwistConfig} from '../shared/twists.ts'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 // Season 1 anchor: Monday 2026-12-07 00:00:00 UTC.
@@ -281,4 +286,219 @@ export function sortLeagueStandings<
     if (b.w !== a.w) return b.w - a.w
     return a.slug.localeCompare(b.slug)
   })
+}
+
+export type StoredStreakState = {
+  count: number
+  lastPlayDay: string | null
+  freezeWeekKey: string | null
+  freezeUsedDay: string | null
+  revives: number
+}
+
+export type StreakAdvanceResult = {
+  next: StoredStreakState
+  freezeJustUsed: boolean
+  unlockedRevive: boolean
+  celebrationDay: number | null
+}
+
+/**
+ * Advances a user's consecutive UTC-day play streak on a completed run,
+ * applying at most 1 automatic freeze per Mon–Sun season week for a single
+ * missed day and granting 1 revive every 7 streak days (max 2 held).
+ */
+export function advanceStreakState(
+  prev: StoredStreakState,
+  dayKey: string,
+  season: number,
+): StreakAdvanceResult {
+  const weekKey = `S${season}`
+  if (prev.lastPlayDay === dayKey) {
+    return {
+      next: {...prev},
+      freezeJustUsed: false,
+      unlockedRevive: false,
+      celebrationDay: null,
+    }
+  }
+
+  const yesterdayKey = addUtcDays(dayKey, -1)
+  const twoDaysAgoKey = addUtcDays(dayKey, -2)
+  let nextCount = 1
+  let freezeWeekKey = prev.freezeWeekKey
+  let freezeUsedDay = prev.freezeUsedDay
+  let freezeJustUsed = false
+
+  if (prev.lastPlayDay === yesterdayKey && prev.count > 0) {
+    nextCount = prev.count + 1
+  } else if (
+    prev.lastPlayDay === twoDaysAgoKey &&
+    prev.count > 0 &&
+    prev.freezeWeekKey !== weekKey
+  ) {
+    nextCount = prev.count + 1
+    freezeWeekKey = weekKey
+    freezeUsedDay = yesterdayKey
+    freezeJustUsed = true
+  }
+
+  const prevMilestones = Math.floor(
+    Math.max(0, prev.count) / STREAK_TUNING.reviveEveryDays,
+  )
+  const nextMilestones = Math.floor(nextCount / STREAK_TUNING.reviveEveryDays)
+  const earned = Math.max(0, nextMilestones - prevMilestones)
+  const nextRevives = Math.min(
+    STREAK_TUNING.maxRevivesHeld,
+    Math.max(0, prev.revives) + earned,
+  )
+  const unlockedRevive = nextRevives > Math.max(0, prev.revives)
+
+  const celebrationDay = STREAK_TUNING.celebrationDays.includes(nextCount)
+    ? nextCount
+    : null
+
+  return {
+    next: {
+      count: nextCount,
+      lastPlayDay: dayKey,
+      freezeWeekKey,
+      freezeUsedDay,
+      revives: nextRevives,
+    },
+    freezeJustUsed,
+    unlockedRevive,
+    celebrationDay,
+  }
+}
+
+/** Formats the daily scheduled post title: `⚽ Pawnalty Day N · Twin Keepers Monday`. */
+export function formatDailyPostTitle(
+  cal: LeagueCalendar,
+  twist: TwistConfig,
+): string {
+  const base = `⚽ Pawnalty Day ${cal.dayOfWeek} · ${twist.name} ${twist.dayName}`
+  return FEATURES.twistCards ? `${base} · ${seasonShort(cal.season)}` : base
+}
+
+export type DailyRecapInput = {
+  season: number
+  dayOfWeek: number
+  yesterdayKey: string
+  twist: TwistConfig
+  settledMatches: readonly SettledDayMatch[]
+  topStandings: readonly LeagueStandingRow[]
+  playerOfTheDay: string | null
+  seasonChampion?: string | null
+  championMvp?: string | null
+  goldenBoot?: {username: string; goals: number} | null
+  /** Correct Fan Points predictors of the day (top 10 by FP won, and how many). */
+  calledIt?: {
+    total: number
+    top: ReadonlyArray<{username: string; fp: number}>
+  } | null
+  mostPlayedShootout?: {
+    title: string
+    creatorUsername: string
+    attempts: number
+    clearRatePct: number
+    postId?: string
+  } | null
+  /** UTC key of the day this recap opens (drives the deterministic question). */
+  todayKey?: string
+}
+
+/** Formats Markdown for the pinned daily recap comment posted at UTC midnight. */
+export function buildDailyRecapMarkdown(input: DailyRecapInput): string {
+  const lines: string[] = []
+  lines.push(
+    `### ⚽ Pawnalty Season ${input.season} · Day ${input.dayOfWeek} (${input.twist.name})`,
+  )
+  lines.push(
+    `Today's Twist: **${input.twist.name}** — ${input.twist.shortRule} (Target: ${input.twist.target} ${input.twist.unit})`,
+  )
+
+  if (input.seasonChampion) {
+    const mvpPart = input.championMvp ? `u/${input.championMvp}` : 'MVP'
+    const bootPart = input.goldenBoot
+      ? ` · Golden Boot: u/${input.goldenBoot.username} (${input.goldenBoot.goals})`
+      : ''
+    lines.push(
+      `🏆 **Season Champion:** r/${input.seasonChampion} (+1 ★) · **Team MVP:** ${mvpPart}${bootPart}`,
+    )
+  }
+
+  if (FEATURES.community && input.todayKey) {
+    const featured = input.topStandings[0]?.team.id ?? null
+    lines.push('')
+    lines.push(
+      `💬 **${pickDailyQuestion(input.twist.id, input.todayKey, featured)}**`,
+    )
+  }
+
+  if (input.settledMatches.length > 0) {
+    lines.push('')
+    lines.push(`**Yesterday's Results (${input.yesterdayKey})**`)
+    for (const m of input.settledMatches.slice(0, 8)) {
+      const oppLabel = m.isGhost
+        ? `Ghost (${m.awayGoals})`
+        : `r/${m.away} ${m.awayGoals}`
+      lines.push(`- r/${m.home} **${m.homeGoals}** vs **${oppLabel}**`)
+    }
+  }
+
+  if (FEATURES.community) {
+    const rivalry = buildRivalryLines(input.settledMatches)
+    if (rivalry.length > 0) {
+      lines.push('')
+      lines.push('**Rivalries**')
+      for (const r of rivalry) lines.push(`- ${r}`)
+    }
+  }
+
+  if (input.topStandings.length > 0) {
+    lines.push('')
+    lines.push('**League Top 3**')
+    for (const row of input.topStandings.slice(0, 3)) {
+      lines.push(
+        `${row.rank}. **${row.team.name}** — ${row.pts} pts (W${row.w} D${row.d} L${row.l})`,
+      )
+    }
+  }
+
+  if (input.calledIt && input.calledIt.total > 0) {
+    const n = input.calledIt.total
+    lines.push('')
+    lines.push(
+      `**Called it** (${n} correct ${n === 1 ? 'prediction' : 'predictions'})`,
+    )
+    input.calledIt.top.forEach((e, i) => {
+      lines.push(`${i + 1}. u/${e.username} - ${e.fp} FP`)
+    })
+  } else if (input.calledIt) {
+    lines.push('')
+    lines.push('**Called it**')
+    lines.push('No predictions yesterday')
+  }
+
+  if (input.playerOfTheDay) {
+    lines.push('')
+    lines.push(
+      `⭐ **Player of the Day:** u/${input.playerOfTheDay} (featured as today's keeper!)`,
+    )
+  }
+
+  if (input.mostPlayedShootout && input.mostPlayedShootout.attempts > 0) {
+    const s = input.mostPlayedShootout
+    const triesWord = s.attempts === 1 ? 'try' : 'tries'
+    lines.push('')
+    lines.push(
+      `⚡ **Most-Played Shootout (${input.yesterdayKey}):** **${s.title}** by u/${s.creatorUsername} — ${s.attempts} ${triesWord} (${s.clearRatePct}% cleared)`,
+    )
+  }
+
+  lines.push('')
+  lines.push('---')
+  lines.push('Drop your streak score in the replies below!')
+  return lines.join('\n')
 }
