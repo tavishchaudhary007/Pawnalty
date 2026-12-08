@@ -28,6 +28,7 @@ Logged out? You can still play a warm-up, then log in to play for your team.
 
 ## Tech
 Devvit Web (TypeScript, HTML5 Canvas, DOM UI), Redis, Realtime, Scheduler. All art is original and drawn in code.
+
 ---
 
 ## Windows Setup & Running Playtest
