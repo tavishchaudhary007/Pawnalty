@@ -1,3 +1,11 @@
+import type {MarketLiveUpdate} from './market.ts'
+import {
+  computeRulesetMinimumRunDurationMs,
+  type RulesetV1,
+  type ShootoutDifficulty,
+} from './ruleset.ts'
+import type {TwistConfig, TwistId} from './twists.ts'
+
 /** Maximum allowed streak (exclusive), enforced by server validation. */
 export const MAX_STREAK_EXCLUSIVE = 500
 
@@ -49,7 +57,30 @@ export const LEAGUE_SEASON_DAYS = 7
 /** Number of top teams shown in the League table before appending your team row. */
 export const LEAGUE_TABLE_LIMIT = 10
 
-export type PlayMode = 'classic' | 'league'
+export type PlayMode =
+  | 'classic'
+  | 'league'
+  | 'challenge'
+  | 'shootout'
+  | 'shootout_test'
+
+export type MilestoneRingTier =
+  | 'none'
+  | 'bronze'
+  | 'silver'
+  | 'gold'
+  | 'diamond'
+  | 'ruby'
+  | 'emerald'
+  | 'cosmic'
+
+export type MilestoneRingInfo = {
+  tier: MilestoneRingTier
+  /** Label of current achieved milestone (e.g. `1K`, `1B`, `10B`, `100B`). */
+  label: string | null
+  /** Number plate shown alongside cosmic ring when lifetime goals >= 10B. */
+  plate: string | null
+}
 
 export type LeagueTeamRecord = {
   p: number
@@ -81,6 +112,46 @@ export type HallOfFameEntry = {
   rank: number
   team: TeamConfig
   titles: number
+  mvpUsername?: string | null
+}
+
+export type GoldenBootLeader = {
+  username: string
+  teamId: string | null
+  teamName: string | null
+  team: TeamConfig | null
+  goals: number
+}
+
+export type PlayerHonours = {
+  playerOfTheDay: string | null
+  goldenBoot: GoldenBootLeader | null
+  teamMvpUsername: string | null
+  teamMvpGoals: number
+  isUserTeamMvp: boolean
+}
+
+export type StreakSummary = {
+  count: number
+  freezeUsedThisWeek: boolean
+  freezeJustUsed: boolean
+  freezeProtected: boolean
+  revives: number
+  lastPlayDay: string | null
+}
+
+export type ChallengeSummary = {
+  dayKey: string
+  twist: TwistConfig
+  ruleset?: RulesetV1
+  bestScore: number
+  cleared: boolean
+  promotedFrom?: {
+    shootoutId: string
+    title: string
+    creatorUsername: string
+    postId: string
+  } | null
 }
 
 export type LeagueSnapshot = {
@@ -93,6 +164,7 @@ export type LeagueSnapshot = {
   standings: LeagueStandingRow[]
   userTeamRow: LeagueStandingRow | null
   hallOfFame: HallOfFameEntry[]
+  honours?: PlayerHonours
 }
 
 /** Team visual & identity config. */
@@ -104,6 +176,10 @@ export type TeamConfig = {
   breed: DogBreed
   crestStyle: CrestStyle
   iconUrl?: string | null
+  /** Weekly league championship titles (`★N`). */
+  stars?: number
+  /** Global lifetime goals (used for milestone ring). */
+  lifetimeGoals?: number
 }
 
 /** Live team score standing for the team leaderboard. */
@@ -174,7 +250,114 @@ export type GameInitRsp = {
   subredditName?: string | null
   subscribedSubreddit?: boolean
   league?: LeagueSnapshot
+  streak?: StreakSummary
+  challenge?: ChallengeSummary
+  shootoutPost?: ShootoutSummary | null
+  creatorStats?: CreatorShootoutStats | null
+  playInfoDismissed?: boolean
+  /** The player's Reddit avatar (snoovatar), when they have one. */
+  avatarUrl?: string | null
   updatedAtMs: number
+}
+
+export type ShootoutLeaderboardEntry = {
+  rank: number
+  username: string
+  score: number
+  cleared: boolean
+}
+
+export type ShootoutPostData = {
+  kind: 'shootout'
+  shootoutId: string
+  postTitle: string
+  ruleset: RulesetV1
+}
+
+export type ShootoutSummary = {
+  id: string
+  postId: string
+  /** Link to the shootout's own Reddit post (comments and sharing). */
+  postUrl?: string
+  /** True once the creator or a mod deleted it. Only a tombstone is left. */
+  deleted?: boolean
+  /** Computed on the server for the viewer: may edit or delete this shootout. */
+  canManage?: boolean
+  /** Set on an old version when its creator published an updated one. */
+  updatedVersion?: {id: string; postUrl: string} | null
+  creatorUsername: string
+  title: string
+  ruleset: RulesetV1
+  shareCode?: string
+  difficulty?: ShootoutDifficulty
+  creatorBest: number
+  attempts: number
+  clears: number
+  clearRatePct: number
+  parentId?: string | null
+  parentTitle?: string | null
+  parentCreator?: string | null
+  parentPostUrl?: string | null
+  remixCount: number
+  createdAtMs: number
+  userBest?: number
+  userCleared?: boolean
+  top10: ShootoutLeaderboardEntry[]
+}
+
+export type ShootoutBrowseSort = 'hot' | 'new' | 'brutal'
+
+export type ShootoutBrowseItem = {
+  id: string
+  /** Computed on the server for the viewer. */
+  canManage?: boolean
+  postId: string
+  postUrl: string
+  title: string
+  creatorUsername: string
+  target: number
+  attempts: number
+  clears: number
+  clearRatePct: number
+  difficulty: ShootoutDifficulty
+  remixCount: number
+  parentId: string | null
+  parentCreator: string | null
+  rulesSummary: string
+  shareCode: string
+  createdAtMs: number
+}
+
+export type ShootoutBrowseRsp = {
+  sort: ShootoutBrowseSort
+  page: number
+  pageSize: number
+  hasMore: boolean
+  items: ShootoutBrowseItem[]
+}
+
+export const SHOOTOUT_BROWSE_PAGE_SIZE = 20
+
+export type CreatorShootoutStats = {
+  count: number
+  totalAttempts: number
+  totalClears: number
+  latestTitle: string | null
+}
+
+export type CreateShootoutReq = {
+  name: string
+  ruleset: RulesetV1
+  parentId?: string
+}
+
+export type CreateShootoutRsp = {
+  shootout: ShootoutSummary
+  postUrl: string
+}
+
+export type DismissPlayInfoRsp = {
+  dismissed: true
 }
 
 /** Response for `GET /api/team/lookup?name=...`. */
@@ -205,11 +388,31 @@ export type PickTeamRsp = {
   league?: LeagueSnapshot
 }
 
-/** Response for `POST /api/run/start` issuing a single-use server run session token. */
+/** Request/response for `POST /api/run/start` issuing a single-use server run session token. */
+export type StartRunReq = {
+  mode?: PlayMode
+  /** Play this shootout in place (Browse), instead of the one tied to this post. */
+  shootoutId?: string
+  twistId?: TwistId
+  ruleset?: RulesetV1
+}
 export type StartRunRsp = {
   runToken: string
+  mode: PlayMode
+  twistId?: TwistId
+  ruleset?: RulesetV1
+  revivesAvailable: number
   issuedAtMs: number
   expiresAtMs: number
+}
+
+/** Request/response for `POST /api/revive/consume`. */
+export type ConsumeReviveReq = {
+  runToken: string
+}
+export type ConsumeReviveRsp = {
+  ok: true
+  revivesLeft: number
 }
 
 /** Request/response for `POST /api/score` after a shootout ends. */
@@ -217,9 +420,13 @@ export type SubmitScoreReq = {
   team: string
   streak: number
   runToken: string
+  /** Optional Challenge points (differs from `streak` only on Golden Ball Sunday). */
+  challengePoints?: number
 }
 export type SubmitScoreRsp = {
   streak: number
+  challengePoints?: number
+  challengeClearedNow?: boolean
   best: number
   userTotalGoals: number
   userRank: number | null
@@ -233,7 +440,165 @@ export type SubmitScoreRsp = {
   totalGoalsPlayers: LeaderboardEntry[]
   dailyPlayers: LeaderboardEntry[]
   league?: LeagueSnapshot
+  streakSummary?: StreakSummary
+  challenge?: ChallengeSummary
+  shootoutPost?: ShootoutSummary | null
+  shootoutVerifiedForBuilder?: boolean
+  unlockedRevive?: boolean
+  streakCelebrationDay?: number | null
+  eventId?: string
   updatedAtMs: number
+}
+
+export const GLOBAL_REALTIME_CHANNEL = 'pawnalty_scores_global'
+
+/**
+ * Opaque, non-reversible tag of a run token (FNV-1a). Sent on per-goal live updates so a
+ * client can recognise its own goals without the token itself ever leaving the server.
+ */
+export function runTag(token: string): string {
+  let hash = 2166136261
+  for (let i = 0; i < token.length; i++) {
+    hash ^= token.charCodeAt(i)
+    hash = Math.imul(hash, 16777619)
+  }
+  return (hash >>> 0).toString(16)
+}
+
+/** Rows requested per "Also live today" page. */
+export const LIVE_MATCHES_PAGE_SIZE = 20
+/** Collapsed "Also live today" row count. */
+export const LIVE_MATCHES_COLLAPSED_ROWS = 3
+
+/** Compact live score for one match, sent over realtime (ids and goals only). */
+export type LiveMatchScore = {
+  /** Stable id: `teamA|teamB` (slugs sorted) or `team|ghost`. */
+  id: string
+  a: string
+  /** Opponent slug, or null for a Ghost opponent. */
+  b: string | null
+  ga: number
+  gb: number
+}
+
+/** One row of the "Also live today" list. */
+export type LiveMatchRow = {
+  id: string
+  teamA: TeamConfig
+  /** Null when the opponent is a Ghost. */
+  teamB: TeamConfig | null
+  goalsA: number
+  goalsB: number
+  /** Fan Points market summary. Absent for Ghost matches or when the market is off. */
+  market?: {
+    /** Real FP per outcome: A win, draw, B win. */
+    pools: [number, number, number]
+    lockAtMs: number
+  }
+}
+
+/** Ranking value: closest score first, then most total goals. Lower sorts first. */
+export function liveMatchRankScore(ga: number, gb: number): number {
+  const total = Math.min(999_999, Math.max(0, ga + gb))
+  return Math.abs(ga - gb) * 1_000_000 + (999_999 - total)
+}
+
+/** Builds the stable id for a match. */
+export function liveMatchId(a: string, b: string | null): string {
+  if (b === null) return `${a}|ghost`
+  return a < b ? `${a}|${b}` : `${b}|${a}`
+}
+
+/** Response for `GET /api/matches/today`. */
+export type MatchesTodayRsp = {
+  dayKey: string
+  /** All of today's matches, including the player's own. */
+  total: number
+  /** The player's own match, or null when logged out or no fixture. */
+  mine: LiveMatchRow | null
+  rows: LiveMatchRow[]
+  /** Offset for the next page, or null when finished. */
+  nextCursor: number | null
+  updatedAtMs: number
+}
+
+/** Realtime broadcast pushed to connected clients whenever a player scores, picks a team, or cron advances. */
+export type LiveScoreRealtimeMsg =
+  | {
+      type: 'score_update'
+      eventId: string
+      postId?: string
+      teamId: string
+      teamTotal: number
+      teams: TeamStanding[]
+      players?: LeaderboardEntry[]
+      totalGoalsPlayers?: LeaderboardEntry[]
+      dailyPlayers?: LeaderboardEntry[]
+      dayKey?: string
+      teamDayGoals?: number
+      honours?: PlayerHonours
+      /** Live score of the scoring team's match today (feeds "Also live today"). */
+      match?: LiveMatchScore
+      /**
+       * Set on a per-goal update: an opaque tag of the run that scored it, so that run's
+       * own client can tell its own goal from a teammate's. Not the run token itself.
+       */
+      runTag?: string
+      updatedAtMs: number
+    }
+  | {
+      type: 'team_pick'
+      eventId: string
+      teams: TeamStanding[]
+      updatedAtMs: number
+    }
+  | {
+      type: 'market_update'
+      eventId: string
+      update: MarketLiveUpdate
+      updatedAtMs: number
+    }
+  | {
+      type: 'league_sync'
+      eventId: string
+      updatedAtMs: number
+    }
+
+/** Builds a Devvit-compliant realtime channel name (letters, digits, underscores only). */
+export function getPostRealtimeChannel(postId: string): string {
+  const safe = postId.replace(/[^a-zA-Z0-9_]/g, '_')
+  return `pawnalty_scores_${safe || 'default'}`
+}
+
+/** Request for `POST /api/shootout/delete`. */
+export type DeleteShootoutReq = {shootoutId: string}
+export type DeleteShootoutRsp = {deleted: true}
+
+/** Request for `POST /api/shootout/edit`. */
+export type EditShootoutReq = {
+  shootoutId: string
+  name?: string
+  ruleset: RulesetV1
+}
+/** overwritten: saved over the same post. 
+ew_version: someone else had played, so v2 got a new post. */
+export type EditShootoutRsp = {
+  mode: 'overwritten' | 'new_version'
+  shootout: ShootoutSummary
+  postUrl: string
+}
+
+/** Request for `POST /api/goal`: one goal, credited the moment it is scored. */
+export type GoalReq = {
+  runToken: string
+  /** 1-based index of the goal in this run. With `runToken` it makes retries idempotent. */
+  shotIndex: number
+}
+
+/** Response for `POST /api/goal`. */
+export type GoalRsp = {
+  /** False for retries, double taps and runs that do not count toward the team. */
+  counted: boolean
 }
 
 /** Response for `GET /api/league`. */
@@ -247,6 +612,8 @@ export type LeaderboardRsp = {
   dailyPlayers: LeaderboardEntry[]
   user: UserSummary
   league?: LeagueSnapshot
+  streak?: StreakSummary
+  challenge?: ChallengeSummary
   updatedAtMs: number
 }
 
@@ -255,6 +622,11 @@ export type ShareScoreReq = {
   team: string
   streak: number
   comment?: string
+  shootoutResult?: {
+    score: number
+    target: number
+    cleared: boolean
+  }
 }
 export type ShareScoreRsp = {
   commentId: string
@@ -468,10 +840,16 @@ export function isValidStreak(streak: unknown): streak is number {
 
 /**
  * Computes minimum plausible shootout run duration in milliseconds for `streak` goals,
- * derived from minimum ball flight time (0.38s/goal) with async run-start grace.
+ * scaled cleanly when custom `shotSpeed` (`slow` / `rocket`) is configured.
  */
-export function computeMinimumRunDurationMs(streak: number): number {
+export function computeMinimumRunDurationMs(
+  streak: number,
+  ruleset?: RulesetV1 | null,
+): number {
   if (!Number.isFinite(streak) || streak <= 0) return 0
+  if (ruleset) {
+    return computeRulesetMinimumRunDurationMs(streak, ruleset)
+  }
   return Math.max(250, streak * 320 - 400)
 }
 
@@ -492,17 +870,92 @@ export function sanitizeShareNote(raw: unknown): string {
   return collapsed.slice(0, MAX_SHARE_COMMENT_LEN).trimEnd()
 }
 
+const LARGE_NUMBER_SUFFIXES = [
+  '',
+  'K',
+  'M',
+  'B',
+  'T',
+  'Qa',
+  'Qi',
+  'Sx',
+  'Sp',
+  'Oc',
+  'No',
+  'Dc',
+] as const
+
+/**
+ * Computes infinite Milestone Ring tier and plate from global lifetime team goals:
+ * 1K bronze -> 10K silver -> 100K gold -> 1M diamond -> 10M ruby -> 100M emerald -> 1B cosmic,
+ * and above 1B: cosmic ring + short power-of-10 plate (`10B`, `100B`, `1T`, ...) with no upper cap.
+ */
+export function getMilestoneRing(lifetimeGoals: number): MilestoneRingInfo {
+  const g = Math.max(0, Math.floor(lifetimeGoals))
+  if (g < 1_000) return {tier: 'none', label: null, plate: null}
+  if (g < 10_000) return {tier: 'bronze', label: '1K', plate: null}
+  if (g < 100_000) return {tier: 'silver', label: '10K', plate: null}
+  if (g < 1_000_000) return {tier: 'gold', label: '100K', plate: null}
+  if (g < 10_000_000) return {tier: 'diamond', label: '1M', plate: null}
+  if (g < 100_000_000) return {tier: 'ruby', label: '10M', plate: null}
+  if (g < 1_000_000_000) return {tier: 'emerald', label: '100M', plate: null}
+  if (g < 10_000_000_000) return {tier: 'cosmic', label: '1B', plate: null}
+
+  const exp = Math.floor(Math.log10(g))
+  const group = Math.floor(exp / 3)
+  const mult = 10 ** (exp - group * 3)
+  const suffix = LARGE_NUMBER_SUFFIXES[group]
+  const plate = suffix ? `${mult}${suffix}` : `10^${exp}`
+  return {tier: 'cosmic', label: plate, plate}
+}
+
+export type ShareCommentMeta = {
+  streakCount?: number
+  dailyCleared?: boolean
+  isTeamMvp?: boolean
+}
+
 /** Formats the Reddit comment posted when sharing a streak score. */
 export function formatShareComment(
   streak: number,
   teamName: string,
   note?: string,
+  meta?: ShareCommentMeta,
 ): string {
   const cleanNote = sanitizeShareNote(note)
-  if (cleanNote) {
-    return `⚽ ${streak} in a row for ${teamName}!\n\n${cleanNote}`
+  const hasRichMeta = Boolean(
+    meta &&
+      ((meta.streakCount ?? 0) > 0 || meta.dailyCleared || meta.isTeamMvp),
+  )
+  let headline: string
+  if (hasRichMeta && meta) {
+    const parts: string[] = []
+    if ((meta.streakCount ?? 0) > 0) parts.push(`🔥${meta.streakCount}`)
+    if (meta.dailyCleared) parts.push('✓ Daily')
+    parts.push(`${streak} ${streak === 1 ? 'goal' : 'goals'} for ${teamName}`)
+    headline = `${meta.isTeamMvp ? '👑 ' : ''}${parts.join(' · ')}`
+  } else {
+    headline = `⚽ ${streak} in a row for ${teamName}!${cleanNote ? '' : ' Can you beat me?'}`
   }
-  return `⚽ ${streak} in a row for ${teamName}! Can you beat me?`
+
+  if (cleanNote) {
+    return `${headline}\n\n${cleanNote}`
+  }
+  return headline
+}
+
+/** Formats the Reddit comment posted when sharing a custom Shootout run result. */
+export function formatShootoutShareComment(
+  score: number,
+  target: number,
+  cleared: boolean,
+  note?: string,
+): string {
+  const cleanNote = sanitizeShareNote(note)
+  const headline = cleared
+    ? `Beat it with ${score} 🔥`
+    : `Scored ${score} (${target} to beat) ⚽`
+  return cleanNote ? `${headline}\n\n${cleanNote}` : headline
 }
 
 export type Endpoint = (typeof Endpoint)[keyof typeof Endpoint]
@@ -512,18 +965,43 @@ export const Endpoint = {
   TeamSuggestions: 'api/team/suggestions',
   PickTeam: 'api/team/pick',
   StartRun: 'api/run/start',
+  ConsumeRevive: 'api/revive/consume',
   Score: 'api/score',
   Leaderboard: 'api/leaderboard',
+  Goal: 'api/goal',
   League: 'api/league',
+  MatchesToday: 'api/matches/today',
+  MarketMatch: 'api/market/match',
+  MarketStake: 'api/market/stake',
+  MarketMine: 'api/market/mine',
+  MarketTop: 'api/market/top',
+  Tomorrow: 'api/tomorrow',
+  TomorrowSeen: 'api/tomorrow/seen',
   Share: 'api/share',
   Subscribe: 'api/subreddit/subscribe',
+  DismissPlayInfo: 'api/prefs/dismiss-play-info',
+  ShootoutPost: 'api/shootout/post',
+  ShootoutSummary: 'api/shootout/summary',
+  ShootoutEdit: 'api/shootout/edit',
+  ShootoutDelete: 'api/shootout/delete',
+  ShootoutCreate: 'api/shootout/create',
+  ShootoutBrowse: 'api/shootout/browse',
   OnAppInstall: 'internal/on/app/install',
   OnPostDelete: 'internal/on/post/delete',
   OnCommentDelete: 'internal/on/comment/delete',
   OnMenuNewPost: 'internal/on/menu/new-post',
   OnMenuLeagueMatchmaking: 'internal/on/menu/league-matchmaking',
+  OnMenuModDate: 'internal/on/menu/mod-date',
+  OnMenuModTwist: 'internal/on/menu/mod-twist',
+  OnMenuModGrant: 'internal/on/menu/mod-grant',
+  OnMenuModEndSeason: 'internal/on/menu/mod-end-season',
+  OnMenuModPromoteShootout: 'internal/on/menu/mod-promote-shootout',
+  OnMenuBackfillRecap: 'internal/on/menu/backfill-recap',
   OnSchedulerLeagueDaily: 'internal/scheduler/league-daily',
   OnFormCreateMatch: 'internal/on/form/create-match',
+  OnFormModDate: 'internal/on/form/mod-date',
+  OnFormModTwist: 'internal/on/form/mod-twist',
+  OnFormModGrant: 'internal/on/form/mod-grant',
 } as const
 
 export const EndpointMethod = {
@@ -532,16 +1010,41 @@ export const EndpointMethod = {
   [Endpoint.TeamSuggestions]: 'GET',
   [Endpoint.PickTeam]: 'POST',
   [Endpoint.StartRun]: 'POST',
+  [Endpoint.ConsumeRevive]: 'POST',
   [Endpoint.Score]: 'POST',
   [Endpoint.Leaderboard]: 'GET',
+  [Endpoint.Goal]: 'POST',
   [Endpoint.League]: 'GET',
+  [Endpoint.MatchesToday]: 'GET',
+  [Endpoint.MarketMatch]: 'GET',
+  [Endpoint.MarketStake]: 'POST',
+  [Endpoint.MarketMine]: 'GET',
+  [Endpoint.MarketTop]: 'GET',
+  [Endpoint.Tomorrow]: 'GET',
+  [Endpoint.TomorrowSeen]: 'POST',
   [Endpoint.Share]: 'POST',
   [Endpoint.Subscribe]: 'POST',
+  [Endpoint.DismissPlayInfo]: 'POST',
+  [Endpoint.ShootoutPost]: 'GET',
+  [Endpoint.ShootoutSummary]: 'GET',
+  [Endpoint.ShootoutEdit]: 'POST',
+  [Endpoint.ShootoutDelete]: 'POST',
+  [Endpoint.ShootoutCreate]: 'POST',
+  [Endpoint.ShootoutBrowse]: 'GET',
   [Endpoint.OnAppInstall]: 'POST',
   [Endpoint.OnPostDelete]: 'POST',
   [Endpoint.OnCommentDelete]: 'POST',
   [Endpoint.OnMenuNewPost]: 'POST',
   [Endpoint.OnMenuLeagueMatchmaking]: 'POST',
+  [Endpoint.OnMenuModDate]: 'POST',
+  [Endpoint.OnMenuModTwist]: 'POST',
+  [Endpoint.OnMenuModGrant]: 'POST',
+  [Endpoint.OnMenuModEndSeason]: 'POST',
+  [Endpoint.OnMenuModPromoteShootout]: 'POST',
+  [Endpoint.OnMenuBackfillRecap]: 'POST',
   [Endpoint.OnSchedulerLeagueDaily]: 'POST',
   [Endpoint.OnFormCreateMatch]: 'POST',
+  [Endpoint.OnFormModDate]: 'POST',
+  [Endpoint.OnFormModTwist]: 'POST',
+  [Endpoint.OnFormModGrant]: 'POST',
 } as const satisfies {[endpoint: string]: 'GET' | 'POST'}
