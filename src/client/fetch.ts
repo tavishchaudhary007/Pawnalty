@@ -1,13 +1,30 @@
 import {
+  type ConsumeReviveReq,
+  type ConsumeReviveRsp,
+  type CreateShootoutReq,
+  type CreateShootoutRsp,
+  type DeleteShootoutReq,
+  type DeleteShootoutRsp,
+  type EditShootoutReq,
+  type EditShootoutRsp,
   Endpoint,
   type ErrorRsp,
   type GameInitRsp,
+  type GoalReq,
+  type GoalRsp,
   type LeaderboardRsp,
   type LeagueRsp,
+  LIVE_MATCHES_PAGE_SIZE,
+  type MatchesTodayRsp,
   type PickTeamReq,
   type PickTeamRsp,
+  type PlayMode,
   type ShareScoreReq,
   type ShareScoreRsp,
+  type ShootoutBrowseRsp,
+  type ShootoutBrowseSort,
+  type ShootoutSummary,
+  type StartRunReq,
   type StartRunRsp,
   type SubmitScoreReq,
   type SubmitScoreRsp,
@@ -15,6 +32,16 @@ import {
   type TeamLookupRsp,
   type TeamSuggestionsRsp,
 } from '../shared/api.ts'
+import type {
+  MarketMatchRsp,
+  MarketMineRsp,
+  MarketOutcome,
+  MarketStakeReq,
+  TopPredictorsRsp,
+} from '../shared/market.ts'
+import type {RulesetV1} from '../shared/ruleset.ts'
+import type {TomorrowRsp} from '../shared/tomorrow.ts'
+import type {TwistId} from '../shared/twists.ts'
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 12_000
 
@@ -143,9 +170,31 @@ export function fetchPickTeam(subreddit: string): Promise<PickTeamRsp> {
   })
 }
 
-export function fetchStartRun(): Promise<StartRunRsp> {
+export function fetchStartRun(
+  mode: PlayMode = 'classic',
+  twistId?: TwistId,
+  ruleset?: RulesetV1,
+  shootoutId?: string,
+): Promise<StartRunRsp> {
+  const req: StartRunReq = {
+    mode,
+    ...(twistId ? {twistId} : {}),
+    ...(ruleset ? {ruleset} : {}),
+    ...(shootoutId ? {shootoutId} : {}),
+  }
   return requestJson<StartRunRsp>(`/${Endpoint.StartRun}`, {
     method: 'POST',
+    body: JSON.stringify(req),
+  })
+}
+
+export function fetchConsumeRevive(
+  runToken: string,
+): Promise<ConsumeReviveRsp> {
+  const req: ConsumeReviveReq = {runToken}
+  return requestJson<ConsumeReviveRsp>(`/${Endpoint.ConsumeRevive}`, {
+    method: 'POST',
+    body: JSON.stringify(req),
   })
 }
 
@@ -153,11 +202,63 @@ export function fetchSubmitScore(
   team: string,
   streak: number,
   runToken: string,
+  challengePoints?: number,
 ): Promise<SubmitScoreRsp> {
-  const req: SubmitScoreReq = {team, streak, runToken}
+  const req: SubmitScoreReq =
+    typeof challengePoints === 'number'
+      ? {team, streak, runToken, challengePoints}
+      : {team, streak, runToken}
   return requestJson<SubmitScoreRsp>(`/${Endpoint.Score}`, {
     method: 'POST',
     body: JSON.stringify(req),
+  })
+}
+
+export function fetchGoal(
+  runToken: string,
+  shotIndex: number,
+): Promise<GoalRsp> {
+  const req: GoalReq = {runToken, shotIndex}
+  return requestJson<GoalRsp>(`/${Endpoint.Goal}`, {
+    method: 'POST',
+    body: JSON.stringify(req),
+    keepalive: true,
+  })
+}
+
+export function fetchMarketMatch(id: string): Promise<MarketMatchRsp> {
+  return requestJson<MarketMatchRsp>(
+    `/${Endpoint.MarketMatch}?id=${encodeURIComponent(id)}`,
+  )
+}
+
+export function fetchMarketTop(): Promise<TopPredictorsRsp> {
+  return requestJson<TopPredictorsRsp>(`/${Endpoint.MarketTop}`)
+}
+
+export function fetchMarketMine(): Promise<MarketMineRsp> {
+  return requestJson<MarketMineRsp>(`/${Endpoint.MarketMine}`)
+}
+
+export function fetchMarketStake(
+  matchId: string,
+  outcome: MarketOutcome,
+  amount: number,
+): Promise<MarketMatchRsp> {
+  const req: MarketStakeReq = {matchId, outcome, amount}
+  return requestJson<MarketMatchRsp>(`/${Endpoint.MarketStake}`, {
+    method: 'POST',
+    body: JSON.stringify(req),
+  })
+}
+
+export function fetchTomorrow(): Promise<TomorrowRsp> {
+  return requestJson<TomorrowRsp>(`/${Endpoint.Tomorrow}`)
+}
+
+export function markTomorrowSeen(): Promise<{seen: true}> {
+  return requestJson<{seen: true}>(`/${Endpoint.TomorrowSeen}`, {
+    method: 'POST',
   })
 }
 
@@ -169,20 +270,93 @@ export function fetchLeague(): Promise<LeagueRsp> {
   return requestJson<LeagueRsp>(`/${Endpoint.League}`)
 }
 
+export function fetchMatchesToday(
+  cursor = 0,
+  limit = LIVE_MATCHES_PAGE_SIZE,
+  signal?: AbortSignal,
+): Promise<MatchesTodayRsp> {
+  const qs = new URLSearchParams({cursor: `${cursor}`, limit: `${limit}`})
+  return requestJson<MatchesTodayRsp>(
+    `/${Endpoint.MatchesToday}?${qs.toString()}`,
+    {...(signal ? {signal} : {})},
+  )
+}
+
 export function fetchShareScore(
   team: string,
   streak: number,
   comment?: string,
+  shootoutResult?: ShareScoreReq['shootoutResult'],
 ): Promise<ShareScoreRsp> {
-  const req: ShareScoreReq = comment ? {team, streak, comment} : {team, streak}
+  const req: ShareScoreReq = {
+    team,
+    streak,
+    ...(comment ? {comment} : {}),
+    ...(shootoutResult ? {shootoutResult} : {}),
+  }
   return requestJson<ShareScoreRsp>(`/${Endpoint.Share}`, {
     method: 'POST',
     body: JSON.stringify(req),
   })
 }
 
+export function fetchShootoutPost(): Promise<ShootoutSummary> {
+  return requestJson<ShootoutSummary>(`/${Endpoint.ShootoutPost}`)
+}
+
+export function fetchShootoutSummary(id: string): Promise<ShootoutSummary> {
+  return requestJson<ShootoutSummary>(
+    `/${Endpoint.ShootoutSummary}?id=${encodeURIComponent(id)}`,
+  )
+}
+
+export function fetchEditShootout(
+  req: EditShootoutReq,
+): Promise<EditShootoutRsp> {
+  return requestJson<EditShootoutRsp>(`/${Endpoint.ShootoutEdit}`, {
+    method: 'POST',
+    body: JSON.stringify(req),
+  })
+}
+
+export function fetchDeleteShootout(
+  shootoutId: string,
+): Promise<DeleteShootoutRsp> {
+  const req: DeleteShootoutReq = {shootoutId}
+  return requestJson<DeleteShootoutRsp>(`/${Endpoint.ShootoutDelete}`, {
+    method: 'POST',
+    body: JSON.stringify(req),
+  })
+}
+
+export function fetchCreateShootout(
+  req: CreateShootoutReq,
+): Promise<CreateShootoutRsp> {
+  return requestJson<CreateShootoutRsp>(`/${Endpoint.ShootoutCreate}`, {
+    method: 'POST',
+    body: JSON.stringify(req),
+  })
+}
+
+export function fetchBrowseShootouts(
+  sort: ShootoutBrowseSort,
+  page = 1,
+): Promise<ShootoutBrowseRsp> {
+  const qs = new URLSearchParams({sort, page: `${page}`})
+  return requestJson<ShootoutBrowseRsp>(
+    `/${Endpoint.ShootoutBrowse}?${qs.toString()}`,
+    {method: 'GET'},
+  )
+}
+
 export function fetchSubscribeSubreddit(): Promise<SubscribeSubredditRsp> {
   return requestJson<SubscribeSubredditRsp>(`/${Endpoint.Subscribe}`, {
+    method: 'POST',
+  })
+}
+
+export function fetchDismissPlayInfo(): Promise<{dismissed: true}> {
+  return requestJson<{dismissed: true}>(`/${Endpoint.DismissPlayInfo}`, {
     method: 'POST',
   })
 }

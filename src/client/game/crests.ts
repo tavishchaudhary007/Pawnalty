@@ -1,4 +1,8 @@
-import {sanitizeSubredditIconUrl, type TeamConfig} from '../../shared/api.ts'
+import {
+  getMilestoneRing,
+  sanitizeSubredditIconUrl,
+  type TeamConfig,
+} from '../../shared/api.ts'
 
 export const OUTLINE_NAVY = '#1a2a6b'
 
@@ -7,6 +11,8 @@ type CrestInput = Pick<
   'color' | 'accent' | 'crestStyle' | 'name'
 > & {
   iconUrl?: string | null
+  stars?: number
+  lifetimeGoals?: number
 }
 
 type CachedLogoEntry =
@@ -262,13 +268,15 @@ export function createCrestElement(
 
 /**
  * Renders a subreddit icon `<img>` when a valid URL is available,
- * falling back cleanly to the vector/canvas crest if absent or broken.
+ * falling back cleanly to the vector/canvas crest if absent or broken,
+ * plus optional DOM-only weekly title stars (`★N`) and infinite lifetime Milestone Ring.
  */
 export function createTeamBadgeElement(
-  team: CrestInput & {iconUrl?: string | null},
+  team: CrestInput,
   sizePx = 42,
 ): HTMLElement {
   const url = sanitizeSubredditIconUrl(team.iconUrl)
+  let baseEl: HTMLElement
   if (url) {
     const wrap = document.createElement('span')
     wrap.className = 'team-icon-wrap'
@@ -292,7 +300,38 @@ export function createTeamBadgeElement(
     )
 
     wrap.append(img)
-    return wrap
+    baseEl = wrap
+  } else {
+    baseEl = createCrestElement(team, sizePx)
   }
-  return createCrestElement(team, sizePx)
+
+  const stars = Math.max(0, Math.floor(team.stars ?? 0))
+  const ring = getMilestoneRing(team.lifetimeGoals ?? 0)
+  if (stars === 0 && ring.tier === 'none') {
+    return baseEl
+  }
+
+  const outer = document.createElement('span')
+  outer.className = `team-badge-outer${ring.tier !== 'none' ? ` ring-${ring.tier}` : ''}`
+  outer.style.width = `${sizePx}px`
+  outer.style.height = `${sizePx}px`
+  if (ring.label) {
+    outer.title = `${team.name} · ${ring.label} lifetime milestone`
+  }
+  outer.append(baseEl)
+
+  if (stars > 0) {
+    const starEl = document.createElement('span')
+    starEl.className = 'team-stars-pill'
+    starEl.textContent = `★${stars}`
+    outer.append(starEl)
+  }
+  if (ring.plate) {
+    const plateEl = document.createElement('span')
+    plateEl.className = 'team-ring-plate'
+    plateEl.textContent = ring.plate
+    outer.append(plateEl)
+  }
+
+  return outer
 }

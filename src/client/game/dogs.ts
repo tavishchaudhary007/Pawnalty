@@ -1,4 +1,5 @@
 import type {DogBreed} from '../../shared/api.ts'
+import type {BallSkin, KeeperCostume} from '../../shared/ruleset.ts'
 import {OUTLINE_NAVY} from './crests.ts'
 
 export type BreedTraits = {
@@ -95,6 +96,7 @@ export type DogDrawOptions = {
   fadeProgress?: number
   goalReact?: number
   tintIndigo?: boolean
+  costume?: KeeperCostume
 }
 
 /** Returns the escalating keeper mood for `goalsScored` in the current run. */
@@ -168,6 +170,279 @@ export function drawFlatSoccerBall(
   ctx.lineWidth = Math.max(2, radius * 0.09)
   ctx.beginPath()
   ctx.arc(0, 0, radius, 0, Math.PI * 2)
+  ctx.stroke()
+
+  ctx.restore()
+}
+
+/**
+ * Draws a code-rendered ball matching the selected `BallSkin` while keeping
+ * `'classic'` delegated untouched to `drawFlatSoccerBall`.
+ */
+export function drawBallWithSkin(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number,
+  rotAngle: number,
+  squashX = 1,
+  squashY = 1,
+  skin: BallSkin = 'classic',
+  isGoldenBonus = false,
+): void {
+  if (skin === 'classic') {
+    drawFlatSoccerBall(
+      ctx,
+      cx,
+      cy,
+      radius,
+      rotAngle,
+      squashX,
+      squashY,
+      isGoldenBonus ? '#fbbf24' : '#ffffff',
+    )
+    return
+  }
+  if (skin === 'golden') {
+    drawFlatSoccerBall(
+      ctx,
+      cx,
+      cy,
+      radius,
+      rotAngle,
+      squashX,
+      squashY,
+      '#fbbf24',
+    )
+    return
+  }
+
+  ctx.save()
+  ctx.translate(cx, cy)
+  ctx.scale(squashX, squashY)
+
+  if (skin === 'snowball') {
+    ctx.fillStyle = '#e0f2fe'
+    ctx.strokeStyle = OUTLINE_NAVY
+    ctx.lineWidth = Math.max(2, radius * 0.11)
+    ctx.beginPath()
+    ctx.arc(0, 0, radius, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.stroke()
+
+    ctx.save()
+    ctx.rotate(rotAngle * 0.5)
+    ctx.fillStyle = '#ffffff'
+    ctx.beginPath()
+    ctx.arc(-radius * 0.28, -radius * 0.25, radius * 0.34, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.fillStyle = '#7dd3fc'
+    ctx.beginPath()
+    ctx.arc(radius * 0.32, radius * 0.22, radius * 0.17, 0, Math.PI * 2)
+    ctx.arc(-radius * 0.14, radius * 0.42, radius * 0.12, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.restore()
+    ctx.restore()
+    return
+  }
+
+  if (skin === 'beach') {
+    ctx.fillStyle = '#ffffff'
+    ctx.beginPath()
+    ctx.arc(0, 0, radius, 0, Math.PI * 2)
+    ctx.fill()
+
+    ctx.save()
+    ctx.beginPath()
+    ctx.arc(0, 0, radius * 0.94, 0, Math.PI * 2)
+    ctx.clip()
+    ctx.rotate(rotAngle)
+    const sliceColors = [
+      '#ef4444',
+      '#ffffff',
+      '#fde047',
+      '#ffffff',
+      '#38bdf8',
+      '#4ade80',
+    ]
+    for (let i = 0; i < 6; i++) {
+      const a0 = (i * Math.PI * 2) / 6
+      const a1 = ((i + 1) * Math.PI * 2) / 6
+      ctx.fillStyle = sliceColors[i] ?? '#ffffff'
+      ctx.beginPath()
+      ctx.moveTo(0, 0)
+      ctx.arc(0, 0, radius, a0, a1)
+      ctx.closePath()
+      ctx.fill()
+      ctx.strokeStyle = OUTLINE_NAVY
+      ctx.lineWidth = Math.max(1.4, radius * 0.06)
+      ctx.stroke()
+    }
+    ctx.fillStyle = '#ffffff'
+    ctx.strokeStyle = OUTLINE_NAVY
+    ctx.lineWidth = Math.max(1.6, radius * 0.08)
+    ctx.beginPath()
+    ctx.arc(0, 0, radius * 0.26, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.stroke()
+    ctx.restore()
+
+    ctx.strokeStyle = OUTLINE_NAVY
+    ctx.lineWidth = Math.max(2, radius * 0.1)
+    ctx.beginPath()
+    ctx.arc(0, 0, radius, 0, Math.PI * 2)
+    ctx.stroke()
+    ctx.restore()
+    return
+  }
+
+  // 'striped': bold racing stripe soccer ball with thick navy outline.
+  ctx.fillStyle = '#ffffff'
+  ctx.beginPath()
+  ctx.arc(0, 0, radius, 0, Math.PI * 2)
+  ctx.fill()
+
+  ctx.save()
+  ctx.beginPath()
+  ctx.arc(0, 0, radius * 0.94, 0, Math.PI * 2)
+  ctx.clip()
+  ctx.rotate(rotAngle)
+  ctx.fillStyle = '#ef4444'
+  ctx.fillRect(-radius, -radius * 0.28, radius * 2, radius * 0.56)
+  ctx.strokeStyle = OUTLINE_NAVY
+  ctx.lineWidth = Math.max(1.8, radius * 0.08)
+  ctx.beginPath()
+  ctx.moveTo(-radius, -radius * 0.28)
+  ctx.lineTo(radius, -radius * 0.28)
+  ctx.moveTo(-radius, radius * 0.28)
+  ctx.lineTo(radius, radius * 0.28)
+  ctx.stroke()
+  ctx.fillStyle = OUTLINE_NAVY
+  ctx.beginPath()
+  ctx.arc(0, 0, radius * 0.24, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.restore()
+
+  ctx.strokeStyle = OUTLINE_NAVY
+  ctx.lineWidth = Math.max(2, radius * 0.1)
+  ctx.beginPath()
+  ctx.arc(0, 0, radius, 0, Math.PI * 2)
+  ctx.stroke()
+  ctx.restore()
+}
+
+/** Draws a chunky cartoon defender wall cutout in Pawnalty's thick-navy outline style. */
+export function drawDefenderDummy(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  groundY: number,
+  scale: number,
+  timeSec: number,
+  jerseyNum = 2,
+): void {
+  ctx.save()
+  ctx.translate(cx, groundY)
+  ctx.scale(scale, scale)
+  const lw = 2.6
+  const sway = Math.sin(timeSec * 3.5 + jerseyNum) * 0.03
+  ctx.rotate(sway)
+
+  ctx.fillStyle = 'rgba(26, 42, 107, 0.22)'
+  ctx.beginPath()
+  ctx.ellipse(0, 0, 20, 5.5, 0, 0, Math.PI * 2)
+  ctx.fill()
+
+  ctx.fillStyle = '#1e338c'
+  ctx.strokeStyle = OUTLINE_NAVY
+  ctx.lineWidth = lw
+  ctx.beginPath()
+  ctx.roundRect(-12, -22, 9, 20, 4)
+  ctx.roundRect(3, -22, 9, 20, 4)
+  ctx.fill()
+  ctx.stroke()
+
+  ctx.fillStyle = '#ef4444'
+  ctx.beginPath()
+  ctx.roundRect(-17, -56, 34, 36, 9)
+  ctx.fill()
+  ctx.stroke()
+
+  ctx.fillStyle = '#ffffff'
+  ctx.font = '800 13px "Fredoka", "Nunito", sans-serif'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(`${jerseyNum}`, 0, -37)
+
+  ctx.fillStyle = '#fde047'
+  ctx.beginPath()
+  ctx.roundRect(-13, -30, 26, 9, 4)
+  ctx.fill()
+  ctx.stroke()
+
+  ctx.fillStyle = '#e5c188'
+  ctx.beginPath()
+  ctx.arc(0, -68, 13, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.stroke()
+
+  ctx.fillStyle = OUTLINE_NAVY
+  ctx.beginPath()
+  ctx.arc(-4.5, -67, 2.1, 0, Math.PI * 2)
+  ctx.arc(4.5, -67, 2.1, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.lineWidth = 2.1
+  ctx.beginPath()
+  ctx.moveTo(-8, -72)
+  ctx.lineTo(-2, -70)
+  ctx.moveTo(8, -72)
+  ctx.lineTo(2, -70)
+  ctx.stroke()
+
+  ctx.restore()
+}
+
+/** Draws a chunky bright-orange training cone with thick navy outline. */
+export function drawTrainingCone(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  groundY: number,
+  scale: number,
+): void {
+  ctx.save()
+  ctx.translate(cx, groundY)
+  ctx.scale(scale, scale)
+  const lw = 2.5
+
+  ctx.fillStyle = 'rgba(26, 42, 107, 0.2)'
+  ctx.beginPath()
+  ctx.ellipse(0, 0, 18, 5, 0, 0, Math.PI * 2)
+  ctx.fill()
+
+  ctx.fillStyle = '#fb923c'
+  ctx.strokeStyle = OUTLINE_NAVY
+  ctx.lineWidth = lw
+  ctx.beginPath()
+  ctx.roundRect(-16, -6, 32, 7, 3)
+  ctx.fill()
+  ctx.stroke()
+
+  ctx.beginPath()
+  ctx.moveTo(-12, -5)
+  ctx.lineTo(-3.5, -34)
+  ctx.lineTo(3.5, -34)
+  ctx.lineTo(12, -5)
+  ctx.closePath()
+  ctx.fill()
+  ctx.stroke()
+
+  ctx.fillStyle = '#ffffff'
+  ctx.beginPath()
+  ctx.moveTo(-8.5, -16)
+  ctx.lineTo(-6, -24)
+  ctx.lineTo(6, -24)
+  ctx.lineTo(8.5, -16)
+  ctx.closePath()
+  ctx.fill()
   ctx.stroke()
 
   ctx.restore()
@@ -253,6 +528,23 @@ export function drawDogKeeper(
   ctx.translate(0, -34 + endDropY + sobBob * 0.35 + goalDipY)
   ctx.rotate(opts.lean + tauntWiggle)
   ctx.scale(endSquashX, endSquashY)
+
+  if (opts.costume === 'cape') {
+    const wave = Math.sin(opts.timeSec * 8.5) * 4
+    ctx.save()
+    ctx.fillStyle = opts.tintIndigo ? '#4338ca' : '#e11d48'
+    ctx.strokeStyle = OUTLINE_NAVY
+    ctx.lineWidth = lw
+    ctx.beginPath()
+    ctx.moveTo(-14, -18)
+    ctx.quadraticCurveTo(-28 + wave, 8, -22 + wave, 24)
+    ctx.quadraticCurveTo(0, 29, 22 - wave * 0.5, 24)
+    ctx.quadraticCurveTo(28 - wave * 0.5, 8, 14, -18)
+    ctx.closePath()
+    ctx.fill()
+    ctx.stroke()
+    ctx.restore()
+  }
 
   // Wagging tail behind body (hidden when sitting/kneeling in crying tears).
   if (opts.pose !== 'ending_tears') {
@@ -428,6 +720,26 @@ export function drawDogKeeper(
       (opts.pose === 'taunt' ? Math.sin(opts.timeSec * 16) * 2.5 : 0) +
       sobBob * 0.8
 
+  if (opts.costume === 'scarf') {
+    const tailFlutter = Math.sin(opts.timeSec * 9) * 3
+    ctx.save()
+    ctx.fillStyle = '#f97316'
+    ctx.strokeStyle = OUTLINE_NAVY
+    ctx.lineWidth = lw
+    ctx.beginPath()
+    ctx.roundRect(-18, headY + 14, 10, 20 + tailFlutter * 0.3, 4)
+    ctx.fill()
+    ctx.stroke()
+    ctx.fillStyle = '#fde047'
+    ctx.fillRect(-16, headY + 26, 6, 4)
+    ctx.fillStyle = '#f97316'
+    ctx.beginPath()
+    ctx.roundRect(-19, headY + 12, 38, 10, 5)
+    ctx.fill()
+    ctx.stroke()
+    ctx.restore()
+  }
+
   drawDogHead(
     ctx,
     0,
@@ -443,6 +755,7 @@ export function drawDogKeeper(
     isGoalBurst,
     Boolean(opts.tintIndigo),
     lw,
+    opts.costume,
   )
 
   ctx.restore()
@@ -642,6 +955,7 @@ function drawDogHead(
   isAngryBurst: boolean,
   tintIndigo: boolean,
   lw: number,
+  costume?: KeeperCostume,
 ): void {
   const traits = BREED_TRAITS[breed]
   const earBounce = pose === 'idle' ? Math.sin(timeSec * 8) * 0.12 : 0
@@ -746,6 +1060,54 @@ function drawDogHead(
     tauntElapsed,
   )
   drawSweatAndTears(ctx, mood, pose, timeSec)
+
+  if (costume === 'beanie') {
+    ctx.save()
+    ctx.fillStyle = '#f43f5e'
+    ctx.strokeStyle = OUTLINE_NAVY
+    ctx.lineWidth = lw
+    ctx.beginPath()
+    ctx.arc(0, -17, 18, Math.PI, Math.PI * 2)
+    ctx.closePath()
+    ctx.fill()
+    ctx.stroke()
+    ctx.fillStyle = '#fde047'
+    ctx.beginPath()
+    ctx.roundRect(-20, -21, 40, 8, 4)
+    ctx.fill()
+    ctx.stroke()
+    ctx.fillStyle = '#ffffff'
+    ctx.beginPath()
+    ctx.arc(0, -36, 5.5, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.stroke()
+    ctx.restore()
+  }
+
+  if (costume === 'sunglasses') {
+    ctx.save()
+    ctx.fillStyle = '#0f172a'
+    ctx.strokeStyle = OUTLINE_NAVY
+    ctx.lineWidth = lw
+    ctx.beginPath()
+    ctx.roundRect(-17, -14, 14.5, 10, 3)
+    ctx.roundRect(2.5, -14, 14.5, 10, 3)
+    ctx.fill()
+    ctx.stroke()
+    ctx.beginPath()
+    ctx.moveTo(-2.5, -10)
+    ctx.lineTo(2.5, -10)
+    ctx.stroke()
+    ctx.strokeStyle = '#8be4ff'
+    ctx.lineWidth = 1.8
+    ctx.beginPath()
+    ctx.moveTo(-13.5, -7)
+    ctx.lineTo(-9, -12)
+    ctx.moveTo(6, -7)
+    ctx.lineTo(10.5, -12)
+    ctx.stroke()
+    ctx.restore()
+  }
 
   ctx.restore()
 }

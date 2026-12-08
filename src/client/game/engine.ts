@@ -1,4 +1,16 @@
 import type {TeamStanding} from '../../shared/api.ts'
+import {
+  CLASSIC_RULESET,
+  getShotSpeedDurationMult,
+  type KeeperCostume,
+  type PitchMood,
+  type RulesetV1,
+} from '../../shared/ruleset.ts'
+import {
+  getPresetRulesetForTwist,
+  TWIST_TUNING,
+  type TwistId,
+} from '../../shared/twists.ts'
 import type {SoundEffects} from './audio.ts'
 import {
   drawFourPointSparkle,
@@ -8,15 +20,30 @@ import {
 import {
   analyzeSwipe,
   clamp,
-  computeKeeperPatrolX,
-  getKeeperSweepFrequency,
+  computeFieldObstacles,
+  computeGhostAlphaFromRuleset,
+  computeGoalWindAccel,
+  computeGoldenPatchCenter,
+  computeMovingGoalCenterX,
+  computeRulesetKeeperPositions,
+  computeShotGoalPoints,
+  type FieldObstacle,
+  getBallGravityFromRuleset,
+  getGoalCrossbarZFromRuleset,
+  getGoalHalfWidthFromRuleset,
+  getGravityDurationMult,
+  getKeeperScaleMult,
+  getSweepFrequencyFromRuleset,
+  isShotInScoringZone,
   KEEPER_INITIAL_FREQUENCY,
   OVER_BAR_POWER,
   type SwipePoint,
 } from './difficulty.ts'
 import {
+  drawBallWithSkin,
+  drawDefenderDummy,
   drawDogKeeper,
-  drawFlatSoccerBall,
+  drawTrainingCone,
   getMoodForGoals,
   type KeeperMood,
   type KeeperPose,
@@ -34,8 +61,6 @@ const MIN_STAGE_H = 420
 const DESKTOP_REF_H = 450
 
 const GOAL_HALF_WIDTH = 1.0
-const GOAL_LEFT = -GOAL_HALF_WIDTH
-const GOAL_WIDTH = GOAL_HALF_WIDTH * 2
 const CROSSBAR_Z = 1.0
 const BALL_RADIUS_W = 0.084
 const POST_THICKNESS_W = 0.055
@@ -99,49 +124,42 @@ const SCRATCH_GOAL_BTR: ProjectedPoint = {x: 0, y: 0, scale: 0}
 
 const DEFAULT_CAMERA_VIEW = getCameraView(STAGE_H)
 
-export const FIRST_SHOT_HINT_STORAGE_KEY = 'pawnalty-first-shot-done'
-
-type StorageLike = Pick<Storage, 'getItem' | 'setItem'>
-
-function resolveHintStorage(storage?: StorageLike | null): StorageLike | null {
-  if (storage !== undefined) return storage
-  try {
-    return typeof window !== 'undefined' ? window.localStorage : null
-  } catch {
-    return null
-  }
-}
-
-export function readFirstShotDone(storage?: StorageLike | null): boolean {
-  try {
-    return (
-      resolveHintStorage(storage)?.getItem(FIRST_SHOT_HINT_STORAGE_KEY) === '1'
-    )
-  } catch {
-    return false
-  }
-}
-
-export function markFirstShotDone(storage?: StorageLike | null): void {
-  try {
-    resolveHintStorage(storage)?.setItem(FIRST_SHOT_HINT_STORAGE_KEY, '1')
-  } catch {
-    // Ignore storage errors in restricted webviews.
-  }
-}
-
-type GamePhase = 'ready' | 'flight' | 'post_shot' | 'game_over'
+type GamePhase =
+  | 'ready'
+  | 'flight'
+  | 'post_shot'
+  | 'revive_prompt'
+  | 'game_over'
 
 export type RoundEndReason =
   | 'Saved by the keeper!'
   | 'Blasted over the bar!'
   | 'Off the woodwork!'
   | 'Wide of the post!'
+  | 'Missed the top corner!'
+  | 'Missed the low zone!'
+  | 'Missed the high zone!'
+  | 'Blocked by the wall!'
+  | 'Clipped a cone!'
+  | 'Off the center post!'
+  | 'Shot limit reached!'
+  | 'Time up!'
 
 export type EngineCallbacks = {
-  onGoalScored: (streak: number) => void
+  onGoalScored: (streak: number, challengePoints?: number) => void
   onShotStart: () => void
-  onRoundEnd: (result: {streak: number; reason: RoundEndReason}) => void
+  /** A shot resolved. Used for telemetry only; it must stay cheap and never throw. */
+  onShotResolved?: (
+    result: 'goal' | 'save' | 'miss',
+    shotsTaken: number,
+    maxShots: number,
+  ) => void
+  onMissOrSavePause?: () => boolean
+  onRoundEnd: (result: {
+    streak: number
+    challengePoints?: number
+    reason: RoundEndReason
+  }) => void
 }
 
 type BallState = {
@@ -261,9 +279,69 @@ export class PenaltyGameEngine {
   private cachedCanvasLayout = getStageLayout(0, 0)
   private cachedCameraView: CameraView = DEFAULT_CAMERA_VIEW
 
+  /**
+   * Viewport position of the ball on the resting spot, for DOM overlays such as
+   * the first-shot hint. Read-only; returns null until the layout is known.
+   */
+  getBallClientPoint(): {x: number; y: number} | null {
+    if (!this.hasLayoutCache) return null
+    const rect = this.canvas.getBoundingClientRect()
+    const layout = this.cachedPointerLayout
+    if (rect.width <= 0 || layout.scale <= 0) return null
+    const view = this.getCameraView()
+    const p = project(this.ball.wx, this.ball.wy, this.ball.wz, view)
+    return {
+      x: rect.left + layout.offsetX + p.x * layout.scale,
+      y:
+        rect.top +
+        layout.offsetY +
+        (p.y - view.ballRadius * 0.45) * layout.scale,
+    }
+  }
+
+  /** Turns the winter skin on or off. Takes effect on the next drawn frame. */
+  setWinterSkin(on: boolean): void {
+    this.winterSkin = on
+  }
+
+  private effectivePitchMood(): PitchMood {
+    const own = this.ruleset.visuals?.mood ?? 'day'
+    if (own !== 'day' || !this.winterSkin || !this.winterEligible) return own
+    return 'snow'
+  }
+
+  private effectiveCostume(): KeeperCostume {
+    const own = this.ruleset.visuals?.costume ?? 'none'
+    if (own !== 'none' || !this.winterSkin || !this.winterEligible) return own
+    return 'beanie'
+  }
+
   private yourTeam!: TeamStanding
   private rivalTeam!: TeamStanding
   private previousBest = 0
+  private ruleset: RulesetV1 = CLASSIC_RULESET
+  private hasCustomRuleset = false
+  /** Winter skin: snow pitch and a beanie keeper, unless the player turned it off. */
+  private winterSkin = true
+  /** Creator-built Shootouts keep their own look, so winter never overrides them. */
+  private winterEligible = true
+  private challengePoints = 0
+  private keeperName: string | null = null
+  private readonly keeperWxs: number[] = [0, 0, 0]
+  private saverKeeperIdx = 0
+  private activeClockSec = 0
+  private shotIndex = 0
+  private shotsTaken = 0
+  private livesRemaining = 1
+  private lifeRecovering = false
+  private consecutiveCombo = 0
+  private blitzRemainingSec = 0
+  private blitzPendingEnd = false
+  private ballSpotWx = 0
+  private lastShotLocalWx = 0
+  private predictedBallWx = 0
+  private windAccel = 0
+  private ghostClockSec = 0
 
   private phase: GamePhase = 'game_over'
   private streak = 0
@@ -298,8 +376,6 @@ export class PenaltyGameEngine {
   private pressStartTs = 0
   private chargeProgress = 0
   private swipePoints: SwipePoint[] = []
-  private firstShotHintPending = !readFirstShotDone()
-  private firstShotHintTime = 0
 
   private readonly netCols = 33
   private netRows = 22
@@ -308,6 +384,8 @@ export class PenaltyGameEngine {
   private netBaseX = new Float64Array(0)
   private netBaseY = new Float64Array(0)
   private netBaseStageH = -1
+  private netBaseGoalHalfW = -1
+  private netBaseCrossbarZ = -1
   private cachedCrowdGrad: CanvasGradient | null = null
   private cachedCrowdTopBleed = Number.NaN
   private cachedCrowdHoardingTopY = Number.NaN
@@ -352,15 +430,74 @@ export class PenaltyGameEngine {
     this.bindPointerEvents()
   }
 
+  private get activeGoalHalfWidth(): number {
+    return getGoalHalfWidthFromRuleset(this.ruleset)
+  }
+
+  private get activeCrossbarZ(): number {
+    return getGoalCrossbarZFromRuleset(this.ruleset)
+  }
+
+  private get activeGoalCenterWx(): number {
+    return computeMovingGoalCenterX(
+      this.ruleset.goal.moving,
+      this.activeClockSec,
+    )
+  }
+
+  private get activeKeeperScaleMult(): number {
+    return getKeeperScaleMult(this.ruleset.keeper.size)
+  }
+
+  private get maxFormatShots(): number {
+    if (this.ruleset.rules.format === 'shots_5') return 5
+    if (this.ruleset.rules.format === 'shots_10') return 10
+    return 0
+  }
+
   /** Starts a fresh sudden-death shootout facing the rival team's dog keeper. */
   startNewRun(opts: {
     yourTeam: TeamStanding
     rivalTeam: TeamStanding
     previousBest: number
+    twistId?: TwistId
+    ruleset?: RulesetV1
+    dayKey?: string
+    keeperName?: string | null
   }): void {
     this.yourTeam = opts.yourTeam
     this.rivalTeam = opts.rivalTeam
     this.previousBest = opts.previousBest
+    this.winterEligible = !opts.ruleset
+    if (opts.ruleset) {
+      this.ruleset = opts.ruleset
+      this.hasCustomRuleset = true
+    } else if (opts.twistId) {
+      this.ruleset = getPresetRulesetForTwist(opts.twistId, opts.dayKey ?? 1)
+      this.hasCustomRuleset = true
+    } else {
+      this.ruleset = CLASSIC_RULESET
+      this.hasCustomRuleset = false
+    }
+    this.keeperName = opts.keeperName?.trim() || null
+    this.challengePoints = 0
+    this.windAccel = 0
+    this.ghostClockSec = 0
+    this.activeClockSec = 0
+    this.shotIndex = 0
+    this.shotsTaken = 0
+    this.livesRemaining = this.ruleset.rules.lives
+    this.lifeRecovering = false
+    this.consecutiveCombo = 0
+    this.blitzRemainingSec = this.ruleset.rules.format === 'blitz_30s' ? 30 : 0
+    this.blitzPendingEnd = false
+    this.ballSpotWx = 0
+    this.lastShotLocalWx = 0
+    this.predictedBallWx = 0
+    this.keeperWxs[0] = 0
+    this.keeperWxs[1] = 0
+    this.keeperWxs[2] = 0
+    this.saverKeeperIdx = 0
     preloadTeamLogo(opts.yourTeam.iconUrl)
     preloadTeamLogo(opts.rivalTeam.iconUrl)
 
@@ -394,8 +531,6 @@ export class PenaltyGameEngine {
     }
     this.netDots.length = 0
     this.milestoneParades.length = 0
-    this.firstShotHintPending = !readFirstShotDone()
-    this.firstShotHintTime = 0
     this.resetNet()
     this.resetForNextKick()
 
@@ -421,7 +556,12 @@ export class PenaltyGameEngine {
       : DEFAULT_CAMERA_VIEW
   }
 
-  private ensureNetGrid(view: CameraView): void {
+  private ensureNetGrid(
+    view: CameraView,
+    halfW: number = this.activeGoalHalfWidth,
+    crossbarZ: number = this.activeCrossbarZ,
+    centerWx = 0,
+  ): void {
     const desiredRows = Math.max(
       12,
       Math.round(
@@ -444,14 +584,25 @@ export class PenaltyGameEngine {
       this.netBaseY = new Float64Array(neededLen)
       this.netBaseStageH = -1
     }
-    if (this.netBaseStageH !== view.stageH) {
-      this.netBaseStageH = view.stageH
+    if (
+      this.netBaseStageH !== view.stageH ||
+      this.netBaseGoalHalfW !== halfW ||
+      this.netBaseCrossbarZ !== crossbarZ ||
+      centerWx !== 0
+    ) {
+      if (centerWx === 0) {
+        this.netBaseStageH = view.stageH
+        this.netBaseGoalHalfW = halfW
+        this.netBaseCrossbarZ = crossbarZ
+      } else {
+        this.netBaseStageH = -1
+      }
       for (let r = 0; r < this.netRows; r++) {
         const v = r / (this.netRows - 1)
-        const wz = (1 - v) * CROSSBAR_Z
+        const wz = (1 - v) * crossbarZ
         for (let c = 0; c < this.netCols; c++) {
           const u = c / (this.netCols - 1)
-          const wx = -GOAL_HALF_WIDTH + u * 2 * GOAL_HALF_WIDTH
+          const wx = centerWx - halfW + u * 2 * halfW
           projectInto(wx, view.backNetWy, wz, view, SCRATCH_PT_A)
           const idx = r * this.netCols + c
           this.netBaseX[idx] = SCRATCH_PT_A.x
@@ -461,7 +612,40 @@ export class PenaltyGameEngine {
     }
   }
 
+  /** Resumes the paused run right after a Revive token is accepted, preserving streak & keeper speed. */
+  resumeAfterRevive(): void {
+    if (this.phase !== 'revive_prompt' && this.phase !== 'post_shot') return
+    this.livesRemaining = Math.max(1, this.livesRemaining)
+    this.lifeRecovering = false
+    this.saveFlashAlpha = 0
+    this.saveFlashBurstFired = false
+    this.catchShakeTimer = 0
+    this.crestConvertElapsed = -1
+    this.postVibration = 0
+    this.shakeTimer = 0
+    this.shakeStrength = 0
+    this.resetForNextKick(false)
+  }
+
+  /** Resumes the end-of-run animation when a Revive prompt is declined or times out. */
+  finishPausedRoundEnd(): void {
+    if (this.phase !== 'revive_prompt') return
+    this.phase = 'post_shot'
+    this.phaseTimer = 0
+  }
+
+  /** Triggers an on-pitch milestone animal parade celebration for streak milestones (3, 7, 30, 100 days). */
+  triggerStreakCelebration(streakDays: number): void {
+    const mapped = streakDays >= 100 ? 60 : streakDays >= 30 ? 40 : 10
+    this.milestoneParades.push(createMilestoneParade(mapped, STAGE_W))
+    this.crowdCheerTimer = Math.max(this.crowdCheerTimer, 2.0)
+    this.audio.playParadeFanfare()
+  }
+
   stop(): void {
+    this.ruleset = CLASSIC_RULESET
+    this.hasCustomRuleset = false
+    this.keeperName = null
     this.loopWanted = false
     this.loopPaused = false
     this.pauseStartedMs = 0
@@ -581,13 +765,21 @@ export class PenaltyGameEngine {
   private resetForNextKick(preserveGoalReaction = false): void {
     this.phase = 'ready'
     this.phaseTimer = 0
+    this.lifeRecovering = false
     resetBallInPlace(this.ball)
+    this.ballSpotWx = this.ruleset.rules.alternateSides
+      ? this.shotIndex % 2 === 1
+        ? 0.34
+        : -0.34
+      : 0
+    this.ball.wx = this.ballSpotWx
     // Start pop animation at 0.2 so the football is visible immediately from frame 1.
     this.ball.spawnPop = 0.2
     const goalReactTimer = preserveGoalReaction ? this.keeper.goalReactTimer : 0
     resetKeeperInPlace(this.keeper)
     this.keeper.mood = getMoodForGoals(this.streak)
     this.keeper.goalReactTimer = goalReactTimer
+    this.windAccel = computeGoalWindAccel(this.ruleset, this.shotIndex)
     this.updateKeeperPatrol(0)
     this.activePointerId = null
     this.chargeProgress = 0
@@ -674,7 +866,8 @@ export class PenaltyGameEngine {
       this.swipePoints = []
 
       if (shot.valid) {
-        this.launchShot(shot.aimX, shot.power, shot.bend)
+        const targetAimX = clamp(this.ballSpotWx + shot.aimX, -1.65, 1.65)
+        this.launchShot(targetAimX, shot.power, shot.bend)
       }
     }
 
@@ -700,10 +893,6 @@ export class PenaltyGameEngine {
   }
 
   private launchShot(aimX: number, power: number, bend: number): void {
-    if (this.firstShotHintPending) {
-      this.firstShotHintPending = false
-      markFirstShotDone()
-    }
     this.callbacks.onShotStart()
     this.phase = 'flight'
     this.phaseTimer = 0
@@ -713,23 +902,27 @@ export class PenaltyGameEngine {
     }
     this.audio.playKick(power)
 
-    const duration = clamp(0.68 - 0.24 * clamp(power, 0.35, 1.3), 0.38, 0.59)
-    const vx0 = aimX / duration
-    const bendAccel = (bend * 0.72) / (duration * duration)
+    const duration =
+      clamp(0.68 - 0.24 * clamp(power, 0.35, 1.3), 0.38, 0.59) *
+      getShotSpeedDurationMult(this.ruleset.ball.shotSpeed) *
+      getGravityDurationMult(this.ruleset)
+    const vx0 = (aimX - this.ballSpotWx) / duration
+    const bendAccel = (bend * 0.72) / (duration * duration) + this.windAccel
+    const crossbarZ = this.activeCrossbarZ
 
     let targetZ: number
     if (power <= OVER_BAR_POWER) {
       const pNorm = clamp((power - 0.38) / (OVER_BAR_POWER - 0.38), 0, 1)
-      targetZ = 0.14 + pNorm ** 1.25 * 0.74
+      targetZ = (0.14 + pNorm ** 1.25 * 0.74) * crossbarZ
     } else {
-      targetZ = CROSSBAR_Z + 0.14 + (power - OVER_BAR_POWER) * 1.15
+      targetZ = crossbarZ + 0.14 + (power - OVER_BAR_POWER) * 1.15
     }
 
-    const gravity = 1.85
+    const gravity = getBallGravityFromRuleset(this.ruleset)
     const vz0 = (targetZ + 0.5 * gravity * duration * duration) / duration
 
     const b = this.ball
-    b.wx = 0
+    b.wx = this.ballSpotWx
     b.wy = 0
     b.wz = 0
     b.vx0 = vx0
@@ -748,6 +941,11 @@ export class PenaltyGameEngine {
     b.deflectVy = 0
     b.deflectVz = 0
     b.spawnPop = 1
+    this.predictedBallWx =
+      b.wx +
+      b.vx0 * (duration * 0.95) +
+      0.5 * b.bendAccel * (duration * 0.95) ** 2
+    this.shotIndex += 1
 
     // Keeper freezes at its current position once the ball is kicked.
     const k = this.keeper
@@ -806,9 +1004,22 @@ export class PenaltyGameEngine {
       }
     }
 
+    if (this.phase === 'revive_prompt') {
+      return
+    }
+
     if (this.phase === 'ready') {
-      if (this.firstShotHintPending && this.activePointerId === null) {
-        this.firstShotHintTime += dt
+      this.activeClockSec += dt
+      if (this.ruleset.keeper.ghost !== 'never') {
+        this.ghostClockSec += dt
+      }
+      if (this.ruleset.rules.format === 'blitz_30s') {
+        this.blitzRemainingSec = Math.max(0, this.blitzRemainingSec - dt)
+        if (this.blitzRemainingSec <= 0) {
+          this.endReason = 'Time up!'
+          this.enterGameOver()
+          return
+        }
       }
       if (this.ball.spawnPop < 1) {
         this.ball.spawnPop = Math.min(1, this.ball.spawnPop + dt * 4.5)
@@ -826,6 +1037,16 @@ export class PenaltyGameEngine {
     }
 
     if (this.phase === 'flight') {
+      this.activeClockSec += dt
+      if (this.ruleset.keeper.ghost !== 'never') {
+        this.ghostClockSec += dt
+      }
+      if (this.ruleset.rules.format === 'blitz_30s') {
+        this.blitzRemainingSec = Math.max(0, this.blitzRemainingSec - dt)
+        if (this.blitzRemainingSec <= 0) {
+          this.blitzPendingEnd = true
+        }
+      }
       let remaining = dt
       while (remaining > 1e-7 && this.phase === 'flight') {
         const subDt = Math.min(remaining, MAX_FLIGHT_SUBSTEP_SEC)
@@ -848,13 +1069,24 @@ export class PenaltyGameEngine {
   }
 
   private updateKeeperPatrol(dt: number): void {
-    const frequency = getKeeperSweepFrequency(this.streak)
+    const frequency = getSweepFrequencyFromRuleset(this.streak, this.ruleset)
     this.keeperPatrolPhase += Math.PI * frequency * dt
-    this.keeper.wx = computeKeeperPatrolX(
-      this.keeperPatrolPhase,
-      GOAL_LEFT,
-      GOAL_WIDTH,
-    )
+    const centerWx = this.activeGoalCenterWx
+    const halfW = this.activeGoalHalfWidth
+    computeRulesetKeeperPositions({
+      pattern: this.ruleset.keeper.pattern,
+      count: this.ruleset.keeper.count,
+      phase: this.keeperPatrolPhase,
+      halfW,
+      centerWx,
+      clockSec: this.activeClockSec,
+      seed: this.ruleset.seed,
+      lastShotWx: this.lastShotLocalWx,
+      flightProgress: this.phase === 'flight' ? this.ball.wy : 0,
+      predictedBallWx: this.predictedBallWx,
+      out: this.keeperWxs,
+    })
+    this.keeper.wx = this.keeperWxs[0] ?? centerWx
     this.keeperHopPhase += Math.PI * KEEPER_INITIAL_FREQUENCY * 3 * dt
     const hopPhase = Math.abs(Math.sin(this.keeperHopPhase))
     this.keeper.hopOffset = hopPhase * 0.032
@@ -873,32 +1105,99 @@ export class PenaltyGameEngine {
     const T = b.flightDuration
 
     b.wy = t / T
-    b.wx = b.vx0 * t + 0.5 * b.bendAccel * t * t
+    b.wx = this.ballSpotWx + b.vx0 * t + 0.5 * b.bendAccel * t * t
     b.wz = Math.max(0, b.vz0 * t - 0.5 * b.gravity * t * t)
     b.rotAngle += b.spinRate * dt
+
+    const obstacleType = this.ruleset.visuals?.obstacles ?? 'none'
+    if (obstacleType !== 'none' && b.resolvedOutcome === 'pending') {
+      const centerWx = this.activeGoalCenterWx
+      const crossbarZ = this.activeCrossbarZ
+      const obstacles = computeFieldObstacles(
+        obstacleType,
+        this.ruleset.seed,
+        centerWx,
+        crossbarZ,
+        this.shotIndex,
+      )
+      for (const obs of obstacles) {
+        if (prevWy < obs.wy && b.wy >= obs.wy) {
+          const denom = Math.max(1e-9, b.wy - prevWy)
+          const u = clamp((obs.wy - prevWy) / denom, 0, 1)
+          const tCross = prevFlightTime + dt * u
+          const crossWx =
+            this.ballSpotWx +
+            b.vx0 * tCross +
+            0.5 * b.bendAccel * tCross * tCross
+          const crossWz = Math.max(
+            0,
+            b.vz0 * tCross - 0.5 * b.gravity * tCross * tCross,
+          )
+          if (
+            Math.abs(crossWx - obs.wx) <=
+              obs.halfWidthW + BALL_RADIUS_W * 0.45 &&
+            crossWz <= obs.heightZ
+          ) {
+            this.lastShotLocalWx = crossWx - centerWx
+            b.wy = obs.wy
+            b.wx = crossWx
+            b.wz = crossWz
+            this.triggerShake(0.18, 5)
+            const reason: RoundEndReason =
+              obs.kind === 'wall_player'
+                ? 'Blocked by the wall!'
+                : obs.kind === 'cone'
+                  ? 'Clipped a cone!'
+                  : 'Off the center post!'
+            this.handleMiss(reason, obs.kind !== 'wall_player')
+            return
+          }
+        }
+      }
+    }
 
     if (prevWy < 0.95 && b.wy >= 0.95 && b.resolvedOutcome === 'pending') {
       const denom = Math.max(1e-9, b.wy - prevWy)
       const u = clamp((0.95 - prevWy) / denom, 0, 1)
       const tCross = prevFlightTime + dt * u
-      const crossWx = b.vx0 * tCross + 0.5 * b.bendAccel * tCross * tCross
+      const crossWx =
+        this.ballSpotWx + b.vx0 * tCross + 0.5 * b.bendAccel * tCross * tCross
       const crossWz = Math.max(
         0,
         b.vz0 * tCross - 0.5 * b.gravity * tCross * tCross,
       )
       const crossPhase =
         prevKeeperPhase + (this.keeperPatrolPhase - prevKeeperPhase) * u
-      const crossKeeperWx = computeKeeperPatrolX(
-        crossPhase,
-        GOAL_LEFT,
-        GOAL_WIDTH,
-      )
       const view = this.getCameraView()
-      if (isShotCaughtByKeeper(crossWx, crossWz, crossKeeperWx, view)) {
-        this.keeperPatrolPhase = crossPhase
-        this.keeper.wx = crossKeeperWx
-        this.handleSave()
-        return
+      const centerWx = this.activeGoalCenterWx
+      const halfW = this.activeGoalHalfWidth
+      const crossbarZ = this.activeCrossbarZ
+      const sizeMult = this.activeKeeperScaleMult
+      computeRulesetKeeperPositions({
+        pattern: this.ruleset.keeper.pattern,
+        count: this.ruleset.keeper.count,
+        phase: crossPhase,
+        halfW,
+        centerWx,
+        clockSec: this.activeClockSec,
+        seed: this.ruleset.seed,
+        lastShotWx: this.lastShotLocalWx,
+        flightProgress: 0.95,
+        predictedBallWx: this.predictedBallWx,
+        out: this.keeperWxs,
+      })
+      for (let i = 0; i < this.ruleset.keeper.count; i++) {
+        const kwx = this.keeperWxs[i] ?? centerWx
+        if (
+          isShotCaughtByKeeper(crossWx, crossWz, kwx, view, crossbarZ, sizeMult)
+        ) {
+          this.keeperPatrolPhase = crossPhase
+          this.saverKeeperIdx = i
+          this.keeper.wx = kwx
+          this.lastShotLocalWx = crossWx - centerWx
+          this.handleSave()
+          return
+        }
       }
     }
 
@@ -909,19 +1208,42 @@ export class PenaltyGameEngine {
 
   private resolveGoalLineCrossing(): void {
     const b = this.ball
-    const absX = Math.abs(b.wx)
+    const centerWx = this.activeGoalCenterWx
+    const localWx = b.wx - centerWx
+    const absX = Math.abs(localWx)
+    const halfW = this.activeGoalHalfWidth
+    const crossbarZ = this.activeCrossbarZ
+    this.lastShotLocalWx = localWx
 
-    if (b.wz > CROSSBAR_Z + POST_THICKNESS_W * 0.65) {
+    const tryScoreOrRejectZone = (offWoodwork: boolean) => {
+      const zoneCheck = isShotInScoringZone(
+        localWx,
+        b.wz,
+        halfW,
+        crossbarZ,
+        this.ruleset.goal.zones,
+      )
+      if (!zoneCheck.ok) {
+        this.handleMiss(
+          zoneCheck.failReason ?? 'Missed the top corner!',
+          offWoodwork,
+        )
+        return
+      }
+      this.scoreGoal(offWoodwork)
+    }
+
+    if (b.wz > crossbarZ + POST_THICKNESS_W * 0.65) {
       this.handleMiss('Blasted over the bar!', false)
       return
     }
 
     if (
-      absX <= GOAL_HALF_WIDTH + POST_THICKNESS_W &&
-      Math.abs(b.wz - CROSSBAR_Z) <= POST_THICKNESS_W + BALL_RADIUS_W * 0.45
+      absX <= halfW + POST_THICKNESS_W &&
+      Math.abs(b.wz - crossbarZ) <= POST_THICKNESS_W + BALL_RADIUS_W * 0.45
     ) {
-      if (b.wz < CROSSBAR_Z - 0.01) {
-        this.scoreGoal(true)
+      if (b.wz < crossbarZ - 0.01) {
+        tryScoreOrRejectZone(true)
       } else {
         this.handleMiss('Off the woodwork!', true)
       }
@@ -929,31 +1251,55 @@ export class PenaltyGameEngine {
     }
 
     if (
-      b.wz <= CROSSBAR_Z + POST_THICKNESS_W &&
-      Math.abs(absX - GOAL_HALF_WIDTH) <=
-        POST_THICKNESS_W + BALL_RADIUS_W * 0.45
+      b.wz <= crossbarZ + POST_THICKNESS_W &&
+      Math.abs(absX - halfW) <= POST_THICKNESS_W + BALL_RADIUS_W * 0.45
     ) {
-      if (absX < GOAL_HALF_WIDTH - 0.01) {
-        this.scoreGoal(true)
+      if (absX < halfW - 0.01) {
+        tryScoreOrRejectZone(true)
       } else {
         this.handleMiss('Off the woodwork!', true)
       }
       return
     }
 
-    if (absX >= GOAL_HALF_WIDTH) {
+    if (absX >= halfW) {
       this.handleMiss('Wide of the post!', false)
       return
     }
 
-    this.scoreGoal(false)
+    tryScoreOrRejectZone(false)
   }
 
   private scoreGoal(offWoodwork: boolean): void {
     const b = this.ball
     b.resolvedOutcome = 'goal'
 
+    const centerWx = this.activeGoalCenterWx
+    const halfW = this.activeGoalHalfWidth
+    const crossbarZ = this.activeCrossbarZ
+    const preGoalLocalWx = b.wx - centerWx
+    const patch = this.ruleset.goal.goldenPatch
+      ? computeGoldenPatchCenter(
+          this.ruleset.seed,
+          this.streak,
+          halfW,
+          crossbarZ,
+        )
+      : null
+    const hitGoldenPatch = patch
+      ? Math.hypot(preGoalLocalWx - patch.localWx, b.wz - patch.wz) <=
+        patch.radius + BALL_RADIUS_W
+      : false
+
     this.streak += 1
+    this.consecutiveCombo += 1
+    this.shotsTaken += 1
+    this.challengePoints += computeShotGoalPoints({
+      nextGoalNumber: this.streak,
+      consecutiveComboStreak: this.consecutiveCombo,
+      hitGoldenPatch,
+      r: this.ruleset,
+    })
     const beatBest = this.previousBest > 0 && this.streak > this.previousBest
     if (beatBest && !this.newHighScoreAchieved) {
       this.newHighScoreAchieved = true
@@ -965,24 +1311,25 @@ export class PenaltyGameEngine {
     this.keeper.goalReactTimer = 0.82
 
     // Shake card (6-8px for 0.25s), bulge net white, pop streak badge & dot at exact hit point!
-    const hitWx = clamp(b.wx, -0.89, 0.89)
-    const hitWz = clamp(b.wz, 0.08, 0.91)
+    const localHitWx = clamp(preGoalLocalWx, -(halfW - 0.11), halfW - 0.11)
+    const hitWx = centerWx + localHitWx
+    const hitWz = clamp(b.wz, 0.08, crossbarZ - 0.09)
     b.wx = hitWx
     b.wz = hitWz
 
     this.triggerShake(0.25, 7)
-    this.goalBadgeWx = clamp(hitWx, -0.78, 0.78)
-    this.goalBadgeWz = clamp(hitWz, 0.22, 0.86)
+    this.goalBadgeWx = clamp(localHitWx, -(halfW - 0.22), halfW - 0.22)
+    this.goalBadgeWz = clamp(hitWz, 0.22, crossbarZ - 0.14)
     this.goalBadgePop = 0.05
     this.goalBadgeShrink = 0
     this.crowdCheerTimer = 1.55
     this.netBulgeTimer = 0.35
-    this.netBulgeCenter.wx = hitWx
+    this.netBulgeCenter.wx = localHitWx
     this.netBulgeCenter.wz = hitWz
-    this.impactNet(hitWx, hitWz, b.power)
+    this.impactNet(localHitWx, hitWz, b.power)
 
-    const dot = this.netDotPool.pop() ?? {wx: hitWx, wz: hitWz}
-    dot.wx = hitWx
+    const dot = this.netDotPool.pop() ?? {wx: localHitWx, wz: hitWz}
+    dot.wx = localHitWx
     dot.wz = hitWz
     delete dot.pendingUntil
     delete dot.crestDelay
@@ -1004,7 +1351,28 @@ export class PenaltyGameEngine {
       this.audio.playBark()
     }
 
-    this.callbacks.onGoalScored(this.streak)
+    this.callbacks.onGoalScored(
+      this.streak,
+      this.hasCustomRuleset ? this.challengePoints : undefined,
+    )
+    this.callbacks.onShotResolved?.(
+      'goal',
+      this.shotsTaken,
+      this.maxFormatShots,
+    )
+
+    const maxShots = this.maxFormatShots
+    if (this.blitzPendingEnd) {
+      this.endReason = 'Time up!'
+      this.enterGameOver()
+      return
+    }
+    if (maxShots > 0 && this.shotsTaken >= maxShots) {
+      this.endReason = 'Shot limit reached!'
+      this.enterGameOver()
+      return
+    }
+
     // Spawn the next ball on the penalty spot immediately upon goal impact.
     this.resetForNextKick(true)
   }
@@ -1012,6 +1380,9 @@ export class PenaltyGameEngine {
   private handleSave(): void {
     const b = this.ball
     b.resolvedOutcome = 'saved'
+    this.shotsTaken += 1
+    this.livesRemaining -= 1
+    this.consecutiveCombo = 0
     this.phase = 'post_shot'
     this.phaseTimer = 0
     this.endReason = 'Saved by the keeper!'
@@ -1031,11 +1402,31 @@ export class PenaltyGameEngine {
     this.triggerShake(0.28, 7.5)
     this.audio.playCrowdOhh(true)
     this.audio.playBark()
+    this.callbacks.onShotResolved?.(
+      'save',
+      this.shotsTaken,
+      this.maxFormatShots,
+    )
+
+    const maxShots = this.maxFormatShots
+    const shotsExhausted =
+      this.blitzPendingEnd || (maxShots > 0 && this.shotsTaken >= maxShots)
+    if (this.livesRemaining > 0 && !shotsExhausted) {
+      this.lifeRecovering = true
+      return
+    }
+    if (this.callbacks.onMissOrSavePause?.()) {
+      this.phase = 'revive_prompt'
+      this.phaseTimer = 0
+    }
   }
 
   private handleMiss(reason: RoundEndReason, hitWoodwork: boolean): void {
     const b = this.ball
     b.resolvedOutcome = 'miss'
+    this.shotsTaken += 1
+    this.livesRemaining -= 1
+    this.consecutiveCombo = 0
     this.phase = 'post_shot'
     this.phaseTimer = 0
     this.endReason = reason
@@ -1063,10 +1454,48 @@ export class PenaltyGameEngine {
       this.keeper.tauntElapsed = 0
       this.audio.playLaughBark()
     }
+    this.callbacks.onShotResolved?.(
+      'miss',
+      this.shotsTaken,
+      this.maxFormatShots,
+    )
+
+    const maxShots = this.maxFormatShots
+    const shotsExhausted =
+      this.blitzPendingEnd || (maxShots > 0 && this.shotsTaken >= maxShots)
+    if (this.livesRemaining > 0 && !shotsExhausted) {
+      this.lifeRecovering = true
+      return
+    }
+    if (this.callbacks.onMissOrSavePause?.()) {
+      this.phase = 'revive_prompt'
+      this.phaseTimer = 0
+    }
   }
 
   private updatePostShot(dt: number): void {
     const b = this.ball
+
+    if (this.lifeRecovering) {
+      if (b.resolvedOutcome === 'saved') {
+        this.keeper.squashX += (1 - this.keeper.squashX) * Math.min(1, dt * 8)
+        this.keeper.squashY += (1 - this.keeper.squashY) * Math.min(1, dt * 8)
+      } else {
+        b.wx += b.deflectVx * dt
+        b.wy += b.deflectVy * dt
+        b.wz = Math.max(0, b.wz + b.deflectVz * dt)
+        b.deflectVz -= 2.6 * dt
+        b.rotAngle += dt * 12
+      }
+      if (this.phaseTimer >= 0.62) {
+        this.saveFlashAlpha = 0
+        this.saveFlashBurstFired = false
+        this.postVibration = 0
+        this.catchShakeTimer = 0
+        this.resetForNextKick(false)
+      }
+      return
+    }
 
     // Play a per-symbol pop + stage shake right as each scored net dot begins
     // shaking as a white symbol and converting into the team's symbol.
@@ -1215,15 +1644,20 @@ export class PenaltyGameEngine {
         Math.random() < 0.7 ? 'ending_strut' : 'ending_smug'
     }
 
-    this.callbacks.onRoundEnd({streak: this.streak, reason: this.endReason})
+    this.callbacks.onRoundEnd({
+      streak: this.streak,
+      ...(this.hasCustomRuleset ? {challengePoints: this.challengePoints} : {}),
+      reason: this.endReason,
+    })
   }
 
   private impactNet(wx: number, wz: number, power: number): void {
+    const halfW = this.activeGoalHalfWidth
+    const crossbarZ = this.activeCrossbarZ
     const gridScaleX = (this.netCols - 1) / 16
     const gridScaleY = (this.netRows - 1) / 7
-    const uCenter =
-      ((wx + GOAL_HALF_WIDTH) / (2 * GOAL_HALF_WIDTH)) * (this.netCols - 1)
-    const vCenter = (1 - clamp(wz / CROSSBAR_Z, 0, 1)) * (this.netRows - 1)
+    const uCenter = ((wx + halfW) / (2 * halfW)) * (this.netCols - 1)
+    const vCenter = (1 - clamp(wz / crossbarZ, 0, 1)) * (this.netRows - 1)
     const strength = 100 + power * 95
 
     for (let r = 0; r < this.netRows; r++) {
@@ -1365,7 +1799,7 @@ export class PenaltyGameEngine {
 
     const layout = getStageLayout(cw, ch)
     const view = getCameraView(layout.stageH)
-    this.ensureNetGrid(view)
+    this.ensureNetGrid(view, GOAL_HALF_WIDTH)
 
     tCtx.save()
     tCtx.setTransform(1, 0, 0, 1, 0, 0)
@@ -1382,8 +1816,8 @@ export class PenaltyGameEngine {
     tCtx.clip()
 
     this.drawTopCrowdAndHoarding(bleedX, elapsedSec, view, tCtx)
-    this.drawPitch(bleedX, view, tCtx)
-    this.drawPerspectiveNetAndGoal(view, tCtx)
+    this.drawPitch(bleedX, view, tCtx, 0, GOAL_HALF_WIDTH)
+    this.drawPerspectiveNetAndGoal(view, tCtx, GOAL_HALF_WIDTH, 'anywhere')
     tCtx.restore()
 
     // Subtle dark stadium dusk veil matching the Join screen reference frames.
@@ -1507,6 +1941,10 @@ export class PenaltyGameEngine {
 
     this.drawTopCrowdAndHoarding(bleedX, elapsedSec, view)
     this.drawCachedPitch(bleedX, layout.scale, view)
+    const pitchMood = this.effectivePitchMood()
+    if (pitchMood !== 'day') {
+      this.drawPitchMoodBackdrop(pitchMood, view, bleedX)
+    }
     if (this.milestoneParades.length > 0) {
       // Positioned clearly farther back on the open turf behind the net (`0.48`)
       // while staying in front of the far hoarding (`0.25`) with larger characters.
@@ -1524,15 +1962,52 @@ export class PenaltyGameEngine {
         )
       }
     }
+    const goalCenterWx = this.activeGoalCenterWx
+    if (this.ruleset.goal.moving) {
+      this.ensureNetGrid(
+        view,
+        this.activeGoalHalfWidth,
+        this.activeCrossbarZ,
+        goalCenterWx,
+      )
+    }
     const bypassNetCache =
       this.netBulgeTimer > 0 ||
       this.postVibration > 0 ||
       this.netDots.length > 0 ||
-      this.netSpringDirty
+      this.netSpringDirty ||
+      this.ruleset.goal.moving ||
+      this.activeCrossbarZ !== CROSSBAR_Z
     if (bypassNetCache) {
-      this.drawPerspectiveNetAndGoal(view)
+      this.drawPerspectiveNetAndGoal(
+        view,
+        this.ctx,
+        this.activeGoalHalfWidth,
+        this.ruleset.goal.zones,
+        this.activeCrossbarZ,
+        goalCenterWx,
+      )
     } else {
       this.drawCachedRestingNet(layout.scale, view)
+    }
+    if (this.ruleset.goal.goldenPatch && this.phase !== 'game_over') {
+      this.drawGoldenPatchTarget(view, goalCenterWx)
+    }
+    const obstacleType = this.ruleset.visuals?.obstacles ?? 'none'
+    const activeObstacles: FieldObstacle[] =
+      obstacleType !== 'none'
+        ? computeFieldObstacles(
+            obstacleType,
+            this.ruleset.seed,
+            goalCenterWx,
+            this.activeCrossbarZ,
+            this.shotIndex,
+          )
+        : []
+    for (const obs of activeObstacles) {
+      if (obs.kind === 'post') {
+        this.drawCenterPostObstacle(view, obs.wx, obs.heightZ)
+      }
     }
     if (this.crestConvertElapsed < 0) {
       this.drawNetScoredDots(elapsedSec, view)
@@ -1545,19 +2020,23 @@ export class PenaltyGameEngine {
 
     if (this.phase !== 'game_over' && this.catchShakeTimer <= 0) {
       this.drawGoalStreakBadge(view)
+      if (this.ruleset.ball.wind !== 'off') {
+        this.drawWindIndicator(view)
+      }
+      this.drawRulesetStatusHud(view)
       if (!drawKeeperOverWash) {
         this.drawInPlayKeeper(elapsedSec, view)
       }
       this.drawSwipeStreakAndRing(view)
-      if (this.keeper.pose !== 'block') {
+      const ballPastWall = this.phase === 'flight' && this.ball.wy >= 0.62
+      if (ballPastWall && this.keeper.pose !== 'block') {
         this.drawPerspectiveBall(view)
       }
-      if (
-        this.phase === 'ready' &&
-        this.firstShotHintPending &&
-        this.activePointerId === null
-      ) {
-        this.drawFirstShotGhostHand(view)
+      if (activeObstacles.length > 0) {
+        this.drawForegroundObstacles(elapsedSec, view, activeObstacles)
+      }
+      if (!ballPastWall && this.keeper.pose !== 'block') {
+        this.drawPerspectiveBall(view)
       }
     }
 
@@ -1595,6 +2074,16 @@ export class PenaltyGameEngine {
       } else {
         this.drawInPlayKeeper(elapsedSec, view)
       }
+    }
+
+    if (pitchMood !== 'day' && this.phase !== 'game_over') {
+      this.drawPitchMoodAtmosphere(
+        pitchMood,
+        elapsedSec,
+        view,
+        bleedX,
+        layout.stageH,
+      )
     }
 
     if (this.phase === 'game_over') {
@@ -2005,7 +2494,8 @@ export class PenaltyGameEngine {
     const stageTotalW = STAGE_W + bleedX * 2
     const pxW = Math.max(1, Math.round(stageTotalW * stageScale))
     const pxH = Math.max(1, Math.round(view.stageH * stageScale))
-    const key = `${pxW}x${pxH}|${view.stageH}|${bleedX}`
+    const halfW = this.activeGoalHalfWidth
+    const key = `${pxW}x${pxH}|${view.stageH}|${bleedX}|${halfW}`
     if (!this.pitchCacheCanvas || this.pitchCacheKey !== key) {
       if (!this.pitchCacheCanvas) {
         this.pitchCacheCanvas = document.createElement('canvas')
@@ -2018,7 +2508,7 @@ export class PenaltyGameEngine {
         return
       }
       pCtx.setTransform(stageScale, 0, 0, stageScale, bleedX * stageScale, 0)
-      this.drawPitch(bleedX, view, pCtx, 0)
+      this.drawPitch(bleedX, view, pCtx, 0, halfW)
       this.pitchCacheKey = key
     }
     this.ctx.drawImage(
@@ -2040,7 +2530,9 @@ export class PenaltyGameEngine {
     const stageSpanH = Math.ceil(view.goalLineY + 24)
     const pxW = Math.max(1, Math.round(stageSpanW * stageScale))
     const pxH = Math.max(1, Math.round(stageSpanH * stageScale))
-    const key = `${pxW}x${pxH}|${view.stageH}|${this.netRows}`
+    const halfW = this.activeGoalHalfWidth
+    const zone = this.ruleset.goal.zones
+    const key = `${pxW}x${pxH}|${view.stageH}|${this.netRows}|${halfW}|${zone}|${this.activeCrossbarZ}`
     if (!this.netCacheCanvas || this.netCacheKey !== key) {
       if (!this.netCacheCanvas) {
         this.netCacheCanvas = document.createElement('canvas')
@@ -2053,7 +2545,14 @@ export class PenaltyGameEngine {
         return
       }
       nCtx.setTransform(stageScale, 0, 0, stageScale, padX * stageScale, 0)
-      this.drawPerspectiveNetAndGoal(view, nCtx)
+      this.drawPerspectiveNetAndGoal(
+        view,
+        nCtx,
+        halfW,
+        zone,
+        this.activeCrossbarZ,
+        0,
+      )
       this.netCacheKey = key
     }
     this.ctx.drawImage(this.netCacheCanvas, -padX, 0, stageSpanW, stageSpanH)
@@ -2064,6 +2563,7 @@ export class PenaltyGameEngine {
     view: CameraView,
     ctx: CanvasRenderingContext2D = this.ctx,
     bottomBleed = 0,
+    halfW: number = this.activeGoalHalfWidth,
   ): void {
     projectInto(0, view.pitchEndWy, 0, view, SCRATCH_PT_A)
     const pitchTopY = SCRATCH_PT_A.y
@@ -2156,22 +2656,10 @@ export class PenaltyGameEngine {
     ctx.restore()
 
     // Bright sunlit grass inside the goal footprint + lighter goal-line band.
-    const fBL = projectInto(-GOAL_HALF_WIDTH, 1.0, 0, view, SCRATCH_PT_A)
-    const fBR = projectInto(GOAL_HALF_WIDTH, 1.0, 0, view, SCRATCH_PT_B)
-    const bBL = projectInto(
-      -GOAL_HALF_WIDTH,
-      view.backNetWy,
-      0,
-      view,
-      SCRATCH_PT_C,
-    )
-    const bBR = projectInto(
-      GOAL_HALF_WIDTH,
-      view.backNetWy,
-      0,
-      view,
-      SCRATCH_PT_D,
-    )
+    const fBL = projectInto(-halfW, 1.0, 0, view, SCRATCH_PT_A)
+    const fBR = projectInto(halfW, 1.0, 0, view, SCRATCH_PT_B)
+    const bBL = projectInto(-halfW, view.backNetWy, 0, view, SCRATCH_PT_C)
+    const bBR = projectInto(halfW, view.backNetWy, 0, view, SCRATCH_PT_D)
     ctx.fillStyle = '#9cd11b'
     ctx.beginPath()
     ctx.moveTo(fBL.x, fBL.y)
@@ -2202,54 +2690,58 @@ export class PenaltyGameEngine {
   private drawPerspectiveNetAndGoal(
     view: CameraView,
     ctx: CanvasRenderingContext2D = this.ctx,
+    halfW: number = this.activeGoalHalfWidth,
+    zone: RulesetV1['goal']['zones'] = this.ruleset.goal.zones,
+    crossbarZ: number = this.activeCrossbarZ,
+    centerWx = 0,
   ): void {
     const vibX =
       ctx === this.ctx && this.postVibration > 0
         ? Math.sin(performance.now() * 0.08) * 3 * this.postVibration
         : 0
 
-    const fBL = projectInto(-GOAL_HALF_WIDTH, 1.0, 0, view, SCRATCH_GOAL_FBL)
+    const fBL = projectInto(centerWx - halfW, 1.0, 0, view, SCRATCH_GOAL_FBL)
     const fTL = projectInto(
-      -GOAL_HALF_WIDTH,
+      centerWx - halfW,
       1.0,
-      CROSSBAR_Z,
+      crossbarZ,
       view,
       SCRATCH_GOAL_FTL,
     )
-    const fBR = projectInto(GOAL_HALF_WIDTH, 1.0, 0, view, SCRATCH_GOAL_FBR)
+    const fBR = projectInto(centerWx + halfW, 1.0, 0, view, SCRATCH_GOAL_FBR)
     const fTR = projectInto(
-      GOAL_HALF_WIDTH,
+      centerWx + halfW,
       1.0,
-      CROSSBAR_Z,
+      crossbarZ,
       view,
       SCRATCH_GOAL_FTR,
     )
 
     const bBL = projectInto(
-      -GOAL_HALF_WIDTH,
+      centerWx - halfW,
       view.backNetWy,
       0,
       view,
       SCRATCH_GOAL_BBL,
     )
     const bTL = projectInto(
-      -GOAL_HALF_WIDTH,
+      centerWx - halfW,
       view.backNetWy,
-      CROSSBAR_Z,
+      crossbarZ,
       view,
       SCRATCH_GOAL_BTL,
     )
     const bBR = projectInto(
-      GOAL_HALF_WIDTH,
+      centerWx + halfW,
       view.backNetWy,
       0,
       view,
       SCRATCH_GOAL_BBR,
     )
     const bTR = projectInto(
-      GOAL_HALF_WIDTH,
+      centerWx + halfW,
       view.backNetWy,
-      CROSSBAR_Z,
+      crossbarZ,
       view,
       SCRATCH_GOAL_BTR,
     )
@@ -2316,21 +2808,21 @@ export class PenaltyGameEngine {
     for (let j = 1; j < this.netDepthCols; j++) {
       const wy = lerp(1.0, view.backNetWy, j / this.netDepthCols)
       const lTop = projectInto(
-        -GOAL_HALF_WIDTH,
+        centerWx - halfW,
         wy,
-        CROSSBAR_Z,
+        crossbarZ,
         view,
         SCRATCH_PT_A,
       )
-      const lBot = projectInto(-GOAL_HALF_WIDTH, wy, 0, view, SCRATCH_PT_B)
+      const lBot = projectInto(centerWx - halfW, wy, 0, view, SCRATCH_PT_B)
       const rTop = projectInto(
-        GOAL_HALF_WIDTH,
+        centerWx + halfW,
         wy,
-        CROSSBAR_Z,
+        crossbarZ,
         view,
         SCRATCH_PT_C,
       )
-      const rBot = projectInto(GOAL_HALF_WIDTH, wy, 0, view, SCRATCH_PT_D)
+      const rBot = projectInto(centerWx + halfW, wy, 0, view, SCRATCH_PT_D)
 
       ctx.moveTo(lTop.x, lTop.y)
       ctx.lineTo(lBot.x, lBot.y)
@@ -2373,9 +2865,9 @@ export class PenaltyGameEngine {
     for (let c = 0; c < this.netCols; c++) {
       const u = c / (this.netCols - 1)
       const front = projectInto(
-        -GOAL_HALF_WIDTH + u * 2 * GOAL_HALF_WIDTH,
+        centerWx - halfW + u * 2 * halfW,
         1.0,
-        CROSSBAR_Z,
+        crossbarZ,
         view,
         SCRATCH_PT_A,
       )
@@ -2406,6 +2898,53 @@ export class PenaltyGameEngine {
     ctx.lineTo(bBR.x, bBR.y)
     ctx.stroke()
 
+    if (zone !== 'anywhere') {
+      ctx.save()
+      ctx.fillStyle = 'rgba(255, 214, 10, 0.16)'
+      ctx.strokeStyle = 'rgba(255, 214, 10, 0.72)'
+      ctx.lineWidth = 2
+      ctx.setLineDash([5, 4])
+      if (zone === 'corners') {
+        const innerX = halfW * TWIST_TUNING.cornersMinXRatio
+        const minZ = crossbarZ * TWIST_TUNING.cornersMinZ
+        for (const sign of [-1, 1] as const) {
+          const xA = projectInto(
+            centerWx + sign * halfW,
+            1.0,
+            crossbarZ,
+            view,
+            SCRATCH_PT_A,
+          )
+          const xB = projectInto(
+            centerWx + sign * innerX,
+            1.0,
+            minZ,
+            view,
+            SCRATCH_PT_B,
+          )
+          const left = Math.min(xA.x, xB.x)
+          const top = Math.min(xA.y, xB.y)
+          ctx.fillRect(left, top, Math.abs(xB.x - xA.x), Math.abs(xB.y - xA.y))
+          ctx.strokeRect(
+            left,
+            top,
+            Math.abs(xB.x - xA.x),
+            Math.abs(xB.y - xA.y),
+          )
+        }
+      } else {
+        const zLo = zone === 'low' ? 0 : crossbarZ * 0.54
+        const zHi = zone === 'low' ? crossbarZ * 0.46 : crossbarZ
+        const xA = projectInto(centerWx - halfW, 1.0, zHi, view, SCRATCH_PT_A)
+        const xB = projectInto(centerWx + halfW, 1.0, zLo, view, SCRATCH_PT_B)
+        const left = Math.min(xA.x, xB.x)
+        const top = Math.min(xA.y, xB.y)
+        ctx.fillRect(left, top, Math.abs(xB.x - xA.x), Math.abs(xB.y - xA.y))
+        ctx.strokeRect(left, top, Math.abs(xB.x - xA.x), Math.abs(xB.y - xA.y))
+      }
+      ctx.restore()
+    }
+
     // Thick white rounded goalposts & crossbar (matching Reference #3-#5!).
     ctx.lineCap = 'round'
     ctx.lineJoin = 'round'
@@ -2430,10 +2969,13 @@ export class PenaltyGameEngine {
 
   private drawGoalSilhouetteOnly(view: CameraView): void {
     const {ctx} = this
-    const fBL = project(-GOAL_HALF_WIDTH, 1.0, 0, view)
-    const fTL = project(-GOAL_HALF_WIDTH, 1.0, CROSSBAR_Z, view)
-    const fBR = project(GOAL_HALF_WIDTH, 1.0, 0, view)
-    const fTR = project(GOAL_HALF_WIDTH, 1.0, CROSSBAR_Z, view)
+    const halfW = this.activeGoalHalfWidth
+    const centerWx = this.activeGoalCenterWx
+    const crossbarZ = this.activeCrossbarZ
+    const fBL = project(centerWx - halfW, 1.0, 0, view)
+    const fTL = project(centerWx - halfW, 1.0, crossbarZ, view)
+    const fBR = project(centerWx + halfW, 1.0, 0, view)
+    const fTR = project(centerWx + halfW, 1.0, crossbarZ, view)
 
     ctx.strokeStyle = '#ffffff'
     ctx.lineWidth = 8
@@ -2449,6 +2991,29 @@ export class PenaltyGameEngine {
 
   private drawCatchShakeKeeper(elapsedSec: number, view: CameraView): void {
     const k = this.keeper
+    const count = this.ruleset.keeper.count
+    const keeperScale = view.keeperScale * this.activeKeeperScaleMult
+    for (let i = 0; i < count; i++) {
+      if (i === this.saverKeeperIdx) continue
+      const kwx = this.keeperWxs[i] ?? 0
+      const otherPt = project(kwx, 0.95, 0, view)
+      drawDogKeeper(this.ctx, otherPt.x, otherPt.y, keeperScale, {
+        breed: this.rivalTeam?.breed ?? 'hound',
+        kitColor: this.rivalTeam?.color ?? '#19b5a5',
+        pose: 'idle',
+        mood: k.mood,
+        lean: 0,
+        squashX: 1,
+        squashY: 1,
+        timeSec: elapsedSec,
+        tauntElapsed: 0,
+        goalReact: 0,
+        diveDir: k.diveDir,
+        tintIndigo: true,
+        showBall: false,
+        costume: this.effectiveCostume(),
+      })
+    }
     const pt = project(k.wx, 0.95, k.wz, view)
     const elapsedCatch = Math.max(
       0,
@@ -2477,6 +3042,7 @@ export class PenaltyGameEngine {
       diveDir: k.diveDir,
       tintIndigo: true,
       showBall: true,
+      costume: this.effectiveCostume(),
     }
 
     // Translucent motion-blur echo ghost during catch shudder.
@@ -2487,19 +3053,13 @@ export class PenaltyGameEngine {
         this.ctx,
         pt.x - shakeX * 1.4,
         pt.y - shakeY,
-        view.keeperScale,
+        keeperScale,
         opts,
       )
       this.ctx.restore()
     }
 
-    drawDogKeeper(
-      this.ctx,
-      pt.x + shakeX,
-      pt.y + shakeY,
-      view.keeperScale,
-      opts,
-    )
+    drawDogKeeper(this.ctx, pt.x + shakeX, pt.y + shakeY, keeperScale, opts)
 
     // Brief white sheen flash pulse right as the caught ball shudders.
     const pulseWave = Math.max(
@@ -2513,9 +3073,9 @@ export class PenaltyGameEngine {
       this.ctx.beginPath()
       this.ctx.ellipse(
         pt.x + shakeX,
-        pt.y - 34 * view.keeperScale,
-        34 * view.keeperScale,
-        42 * view.keeperScale,
+        pt.y - 34 * keeperScale,
+        34 * keeperScale,
+        42 * keeperScale,
         0,
         0,
         Math.PI * 2,
@@ -2528,6 +3088,7 @@ export class PenaltyGameEngine {
   private drawNetScoredDots(elapsedSec: number, view: CameraView): void {
     const {ctx} = this
     const converting = this.crestConvertElapsed >= 0
+    const goalCenterWx = this.activeGoalCenterWx
 
     for (let i = 0; i < this.netDots.length; i++) {
       const dot = this.netDots[i]
@@ -2544,7 +3105,7 @@ export class PenaltyGameEngine {
       }
 
       const dotPos = getBallStagePosInto(
-        dot.wx,
+        goalCenterWx + dot.wx,
         view.goalSettleWy,
         dot.wz,
         view,
@@ -2658,7 +3219,7 @@ export class PenaltyGameEngine {
     if (badgeScale <= 0.04) return
 
     const pt = getBallStagePosInto(
-      this.goalBadgeWx,
+      this.activeGoalCenterWx + this.goalBadgeWx,
       view.goalSettleWy,
       this.goalBadgeWz,
       view,
@@ -2684,54 +3245,224 @@ export class PenaltyGameEngine {
     ctx.restore()
   }
 
+  private drawWindIndicator(view: CameraView): void {
+    const {ctx} = this
+    const mag = Math.abs(this.windAccel)
+    if (mag <= 0) return
+    const dir = this.windAccel >= 0 ? 1 : -1
+    const y = Math.max(46, view.goalTopY - 24)
+    const x = STAGE_W / 2
+    const arrow = dir > 0 ? '→' : '←'
+    const bars = mag >= 3.0 ? '💨💨💨' : mag >= 2.2 ? '💨💨' : '💨'
+    const label = `WIND ${arrow} ${mag.toFixed(1)} ${bars}`
+
+    ctx.save()
+    ctx.font = '800 12px "Fredoka", "Nunito", ui-rounded, sans-serif'
+    const w = Math.max(134, ctx.measureText(label).width + 24)
+    const h = 24
+    ctx.fillStyle = 'rgba(20, 32, 82, 0.84)'
+    ctx.strokeStyle = 'rgba(130, 210, 255, 0.75)'
+    ctx.lineWidth = 1.5
+    ctx.beginPath()
+    ctx.roundRect(x - w / 2, y - h / 2, w, h, 999)
+    ctx.fill()
+    ctx.stroke()
+
+    ctx.fillStyle = '#e0f2fe'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(label, x, y + 0.5)
+    ctx.restore()
+  }
+
+  private drawKeeperNameplate(x: number, y: number, view: CameraView): void {
+    if (!this.keeperName) return
+    const {ctx} = this
+    const tag = `u/${this.keeperName}`
+    const drawY = y + 12 * view.keeperScale
+    ctx.save()
+    ctx.font = '700 10px "Nunito", ui-sans-serif, sans-serif'
+    const tw = Math.min(130, ctx.measureText(tag).width + 14)
+    ctx.fillStyle = 'rgba(20, 32, 82, 0.8)'
+    ctx.beginPath()
+    ctx.roundRect(x - tw / 2, drawY - 8, tw, 16, 999)
+    ctx.fill()
+    ctx.fillStyle = '#fde68a'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(tag, x, drawY + 0.5, 118)
+    ctx.restore()
+  }
+
+  private drawGoldenPatchTarget(view: CameraView, centerWx: number): void {
+    const patch = computeGoldenPatchCenter(
+      this.ruleset.seed,
+      this.streak,
+      this.activeGoalHalfWidth,
+      this.activeCrossbarZ,
+    )
+    const pt = projectInto(
+      centerWx + patch.localWx,
+      1.0,
+      patch.wz,
+      view,
+      SCRATCH_PT_A,
+    )
+    const edgePt = projectInto(
+      centerWx + patch.localWx + patch.radius,
+      1.0,
+      patch.wz,
+      view,
+      SCRATCH_PT_B,
+    )
+    const rx = Math.max(12, Math.abs(edgePt.x - pt.x))
+    const {ctx} = this
+    ctx.save()
+    ctx.fillStyle = 'rgba(250, 204, 21, 0.24)'
+    ctx.strokeStyle = 'rgba(250, 204, 21, 0.9)'
+    ctx.lineWidth = 2.4
+    ctx.beginPath()
+    ctx.arc(pt.x, pt.y, rx, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.stroke()
+    ctx.fillStyle = '#fef08a'
+    ctx.font = '800 12px "Fredoka", "Nunito", sans-serif'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText('×3', pt.x, pt.y + 0.5)
+    ctx.restore()
+  }
+
+  private drawRulesetStatusHud(view: CameraView): void {
+    const {format, lives, combo} = this.ruleset.rules
+    const maxShots = this.maxFormatShots
+    if (
+      format === 'sudden_death' &&
+      lives === 1 &&
+      !(combo && this.consecutiveCombo >= 2)
+    ) {
+      return
+    }
+    const parts: string[] = []
+    if (lives > 1) parts.push(`❤️ ${this.livesRemaining}`)
+    if (maxShots > 0)
+      parts.push(`${Math.max(0, maxShots - this.shotsTaken)} left`)
+    if (format === 'blitz_30s') {
+      parts.push(`${Math.ceil(this.blitzRemainingSec)}s`)
+    }
+    if (combo && this.consecutiveCombo >= 2) {
+      parts.push(`×${Math.min(4, this.consecutiveCombo)}`)
+    }
+    if (parts.length === 0) return
+
+    const {ctx} = this
+    const text = parts.join(' · ')
+    const y = Math.max(22, Math.min(34, view.goalTopY - 22))
+    ctx.save()
+    ctx.font = '800 11px "Fredoka", "Nunito", sans-serif'
+    const w = Math.max(64, ctx.measureText(text).width + 20)
+    ctx.fillStyle = 'rgba(20, 32, 82, 0.84)'
+    ctx.beginPath()
+    ctx.roundRect(10, y - 12, w, 24, 999)
+    ctx.fill()
+    ctx.fillStyle = '#fde68a'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(text, 10 + w / 2, y + 0.5)
+    ctx.restore()
+  }
+
   private drawInPlayKeeper(elapsedSec: number, view: CameraView): void {
     const k = this.keeper
-    const pt = projectInto(k.wx, 0.95, k.wz, view, SCRATCH_PT_A)
-    drawDogKeeper(this.ctx, pt.x, pt.y, view.keeperScale, {
-      breed: this.rivalTeam?.breed ?? 'hound',
-      kitColor: this.rivalTeam?.color ?? '#19b5a5',
-      pose: k.pose,
-      mood: k.mood,
-      lean: k.lean,
-      squashX: k.squashX,
-      squashY: k.squashY,
-      timeSec: elapsedSec,
-      tauntElapsed: k.tauntElapsed,
-      goalReact: clamp(k.goalReactTimer / 0.82, 0, 1),
-      diveDir: k.diveDir,
-      showBall: k.pose === 'block',
-    })
+    const count = this.ruleset.keeper.count
+    const keeperScale = view.keeperScale * this.activeKeeperScaleMult
+    const ghostAlpha =
+      this.ruleset.keeper.ghost !== 'never' &&
+      this.phase !== 'post_shot' &&
+      this.phase !== 'game_over'
+        ? computeGhostAlphaFromRuleset(
+            this.ghostClockSec,
+            this.ruleset.keeper.ghost,
+          )
+        : 1
 
-    // Crisp impact sparks around the chest-pinned block (Video #2 Row 2 col 5).
-    if (
-      k.pose === 'block' &&
-      this.phase === 'post_shot' &&
-      this.phaseTimer < 0.25
-    ) {
-      const {ctx} = this
-      const progress = this.phaseTimer / 0.25
-      ctx.save()
-      ctx.translate(pt.x, pt.y - 33 * view.keeperScale)
-      ctx.globalAlpha = 1 - progress
-      ctx.strokeStyle = '#ffffff'
-      ctx.lineWidth = 2.6
-      ctx.lineCap = 'round'
-      for (const angle of POST_BLOCK_SPARK_ANGLES) {
-        const r1 = 22 + progress * 10
-        const r2 = r1 + 8
-        ctx.beginPath()
-        ctx.moveTo(Math.cos(angle) * r1, Math.sin(angle) * r1)
-        ctx.lineTo(Math.cos(angle) * r2, Math.sin(angle) * r2)
-        ctx.stroke()
+    const isSavedOrPost =
+      this.phase === 'post_shot' ||
+      (this.phase === 'revive_prompt' && this.ball.resolvedOutcome === 'saved')
+
+    if (ghostAlpha <= 0.01) {
+      return
+    }
+    if (ghostAlpha < 0.999) {
+      this.ctx.save()
+      this.ctx.globalAlpha = ghostAlpha
+    }
+
+    for (let i = 0; i < count; i++) {
+      const kwx =
+        isSavedOrPost && i === this.saverKeeperIdx
+          ? k.wx
+          : (this.keeperWxs[i] ?? k.wx)
+      const pt = projectInto(kwx, 0.95, k.wz, view, SCRATCH_PT_A)
+      const isPrimary = !isSavedOrPost || i === this.saverKeeperIdx
+      drawDogKeeper(this.ctx, pt.x, pt.y, keeperScale, {
+        breed: this.rivalTeam?.breed ?? 'hound',
+        kitColor: this.rivalTeam?.color ?? '#19b5a5',
+        pose: isPrimary ? k.pose : k.pose === 'taunt' ? 'taunt' : 'idle',
+        mood: k.mood,
+        lean: isPrimary ? k.lean : i % 2 === 0 ? k.lean : -k.lean,
+        squashX: isPrimary ? k.squashX : 1,
+        squashY: isPrimary ? k.squashY : 1,
+        timeSec: elapsedSec,
+        tauntElapsed: k.tauntElapsed,
+        goalReact: clamp(k.goalReactTimer / 0.82, 0, 1),
+        diveDir: k.diveDir,
+        tintIndigo: isSavedOrPost && this.saveFlashAlpha > 0.25,
+        showBall: isPrimary && k.pose === 'block',
+        costume: this.effectiveCostume(),
+      })
+
+      if (
+        isPrimary &&
+        k.pose === 'block' &&
+        this.phase === 'post_shot' &&
+        this.phaseTimer < 0.25
+      ) {
+        const {ctx} = this
+        const progress = this.phaseTimer / 0.25
+        ctx.save()
+        ctx.translate(pt.x, pt.y - 33 * keeperScale)
+        ctx.globalAlpha = (1 - progress) * ghostAlpha
+        ctx.strokeStyle = '#ffffff'
+        ctx.lineWidth = 2.6
+        ctx.lineCap = 'round'
+        for (const angle of POST_BLOCK_SPARK_ANGLES) {
+          const r1 = 22 + progress * 10
+          const r2 = r1 + 8
+          ctx.beginPath()
+          ctx.moveTo(Math.cos(angle) * r1, Math.sin(angle) * r1)
+          ctx.lineTo(Math.cos(angle) * r2, Math.sin(angle) * r2)
+          ctx.stroke()
+        }
+        ctx.restore()
       }
-      ctx.restore()
+    }
+
+    if (ghostAlpha < 0.999) {
+      this.ctx.restore()
+    }
+
+    if (this.keeperName && this.phase !== 'post_shot' && ghostAlpha > 0.25) {
+      const labelWx = count === 1 ? k.wx : this.activeGoalCenterWx
+      const labelPt = projectInto(labelWx, 0.95, 0, view, SCRATCH_PT_A)
+      this.drawKeeperNameplate(labelPt.x, labelPt.y, view)
     }
   }
 
   private drawSwipeStreakAndRing(view: CameraView): void {
     if (this.phase !== 'ready') return
     const {ctx} = this
-    const spot = project(0, 0, 0, view)
+    const spot = project(this.ballSpotWx, 0, 0, view)
     const ballCy = spot.y - view.ballRadius * 0.45
     const teamColor = this.yourTeam?.color ?? '#f4402c'
     const ringRadius = view.ballRadius + 8.5 - this.chargeProgress * 5
@@ -2838,89 +3569,25 @@ export class PenaltyGameEngine {
       }
     }
 
-    drawFlatSoccerBall(this.ctx, pos.x, pos.y, r, tiltRot, squashX, squashY)
-  }
-
-  private drawFirstShotGhostHand(view: CameraView): void {
-    const {ctx} = this
-    const spot = projectInto(0, 0, 0, view, SCRATCH_PT_A)
-    const ballCy = spot.y - view.ballRadius * 0.45
-    const cycle = (this.firstShotHintTime % 1.55) / 1.55
-    if (cycle >= 0.9) return
-
-    let alpha = 1
-    if (cycle < 0.14) {
-      alpha = cycle / 0.14
-    } else if (cycle > 0.72) {
-      alpha = 1 - (cycle - 0.72) / 0.18
-    }
-    alpha = clamp(alpha, 0, 1)
-    if (alpha <= 0.02) return
-
-    const moveT = cycle <= 0.14 ? 0 : clamp((cycle - 0.14) / 0.58, 0, 1)
-    const easedMove = 1 - (1 - moveT) ** 3
-    const startX = spot.x + 8
-    const startY = ballCy + 8
-    const curY = startY - easedMove * 94
-
-    ctx.save()
-
-    // Soft upward swipe trail showing direction toward the goal.
-    if (moveT > 0.03) {
-      ctx.save()
-      ctx.globalAlpha = alpha * 0.38
-      ctx.strokeStyle = '#ffffff'
-      ctx.lineWidth = 14
-      ctx.lineCap = 'round'
-      ctx.beginPath()
-      ctx.moveTo(startX - 4, startY)
-      ctx.lineTo(startX - 4, curY + 4)
-      ctx.stroke()
-      ctx.restore()
-    }
-
-    // Subtle press ring as the ghost finger initiates the swipe.
-    if (cycle >= 0.06 && cycle < 0.34) {
-      const tapT = (cycle - 0.06) / 0.28
-      ctx.save()
-      ctx.globalAlpha = (1 - tapT) * 0.55
-      ctx.strokeStyle = '#ffffff'
-      ctx.lineWidth = 2.5
-      ctx.beginPath()
-      ctx.arc(startX - 4, startY, 10 + tapT * 14, 0, Math.PI * 2)
-      ctx.stroke()
-      ctx.restore()
-    }
-
-    // Crisp cartoon pointing ghost hand angled slightly like a thumb/finger flick.
-    const pressScale = cycle < 0.14 ? 1.06 - (cycle / 0.14) * 0.08 : 0.98
-    ctx.translate(startX, curY)
-    ctx.rotate(-0.22)
-    ctx.scale(pressScale, pressScale)
-    ctx.globalAlpha = alpha * 0.92
-    ctx.fillStyle = '#ffffff'
-    ctx.strokeStyle = 'rgba(26, 42, 107, 0.78)'
-    ctx.lineWidth = 2.2
-    ctx.lineJoin = 'round'
-    ctx.lineCap = 'round'
-
-    // Index finger + palm/knuckles silhouette.
-    ctx.beginPath()
-    ctx.moveTo(-7, 2)
-    ctx.lineTo(-7, -20)
-    ctx.arc(0, -20, 7, Math.PI, 0, false)
-    ctx.lineTo(7, -4)
-    ctx.quadraticCurveTo(13, -5, 14, 3)
-    ctx.quadraticCurveTo(20, 3, 20, 10)
-    ctx.quadraticCurveTo(20, 24, 9, 28)
-    ctx.lineTo(-8, 28)
-    ctx.quadraticCurveTo(-18, 25, -18, 13)
-    ctx.quadraticCurveTo(-18, 5, -7, 2)
-    ctx.closePath()
-    ctx.fill()
-    ctx.stroke()
-
-    ctx.restore()
+    const cadence = this.ruleset.rules.goldenEveryN ?? 0
+    const isGoldenCadence =
+      cadence > 0 &&
+      (b.resolvedOutcome === 'goal'
+        ? this.streak > 0 && this.streak % cadence === 0
+        : (this.streak + 1) % cadence === 0)
+    const skin = this.ruleset.ball.skin
+    const isGold = skin === 'golden' && (cadence === 0 || isGoldenCadence)
+    drawBallWithSkin(
+      this.ctx,
+      pos.x,
+      pos.y,
+      r,
+      tiltRot,
+      squashX,
+      squashY,
+      skin,
+      isGold || isGoldenCadence,
+    )
   }
 
   private drawGameOverStage(elapsedSec: number, view: CameraView): void {
@@ -2939,7 +3606,45 @@ export class PenaltyGameEngine {
     const baseKeeperY = lerp(278, 226, view.compact)
     const keeperY =
       this.keeper.endingPose === 'ending_tears' ? baseKeeperY + 6 : baseKeeperY
-    const endKeeperScale = lerp(1.12, 0.96, view.compact)
+    const endKeeperScale =
+      lerp(1.12, 0.96, view.compact) * this.activeKeeperScaleMult
+    const keeperCount = this.ruleset.keeper.count
+
+    if (keeperCount >= 2) {
+      const twinX = isSmugZero ? 294 : 96
+      drawDogKeeper(ctx, twinX, keeperY, endKeeperScale, {
+        breed: this.rivalTeam?.breed ?? 'hound',
+        kitColor: this.rivalTeam?.color ?? '#19b5a5',
+        pose: this.keeper.endingPose,
+        mood: this.streak >= 10 ? 'crying' : 'ready',
+        lean: 0,
+        squashX: 1,
+        squashY: 1,
+        timeSec: elapsedSec,
+        diveDir: isSmugZero ? 1 : -1,
+        fadeProgress: fade,
+        tintIndigo: true,
+        showBall: false,
+        costume: this.effectiveCostume(),
+      })
+    }
+    if (keeperCount >= 3) {
+      drawDogKeeper(ctx, STAGE_W / 2, keeperY + 14, endKeeperScale * 0.9, {
+        breed: this.rivalTeam?.breed ?? 'hound',
+        kitColor: this.rivalTeam?.color ?? '#19b5a5',
+        pose: this.keeper.endingPose,
+        mood: this.streak >= 10 ? 'crying' : 'ready',
+        lean: 0,
+        squashX: 1,
+        squashY: 1,
+        timeSec: elapsedSec,
+        diveDir: 1,
+        fadeProgress: fade,
+        tintIndigo: true,
+        showBall: false,
+        costume: this.effectiveCostume(),
+      })
+    }
 
     drawDogKeeper(ctx, keeperX, keeperY, endKeeperScale, {
       breed: this.rivalTeam?.breed ?? 'hound',
@@ -2954,6 +3659,7 @@ export class PenaltyGameEngine {
       fadeProgress: fade,
       tintIndigo: true,
       showBall: this.keeper.endingPose === 'ending_strut',
+      costume: this.effectiveCostume(),
     })
 
     // Pure white streak numeral scales/fades in cleanly while goal-hit crests remain on net.
@@ -2974,6 +3680,151 @@ export class PenaltyGameEngine {
     ctx.fillStyle = '#ffffff'
     ctx.fillText(`${this.streak}`, 0, 0)
     ctx.restore()
+  }
+
+  private drawPitchMoodBackdrop(
+    mood: PitchMood,
+    view: CameraView,
+    bleedX: number,
+  ): void {
+    const {ctx} = this
+    ctx.save()
+    if (mood === 'night') {
+      ctx.fillStyle = 'rgba(15, 23, 66, 0.36)'
+      ctx.fillRect(-bleedX, 0, STAGE_W + bleedX * 2, view.stageH)
+
+      // Diagonal stadium floodlight cones shining onto goalmouth.
+      for (const sx of [-40, STAGE_W + 40]) {
+        const grad = ctx.createLinearGradient(
+          sx,
+          0,
+          STAGE_W / 2,
+          view.goalLineY + 70,
+        )
+        grad.addColorStop(0, 'rgba(254, 249, 195, 0.24)')
+        grad.addColorStop(1, 'rgba(254, 249, 195, 0)')
+        ctx.fillStyle = grad
+        ctx.beginPath()
+        ctx.moveTo(sx, -10)
+        ctx.lineTo(STAGE_W / 2 - 90, view.goalLineY + 80)
+        ctx.lineTo(STAGE_W / 2 + 90, view.goalLineY + 80)
+        ctx.closePath()
+        ctx.fill()
+      }
+    } else if (mood === 'snow') {
+      ctx.fillStyle = 'rgba(224, 242, 254, 0.22)'
+      ctx.fillRect(-bleedX, 0, STAGE_W + bleedX * 2, view.stageH)
+    } else if (mood === 'fog') {
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.16)'
+      ctx.fillRect(-bleedX, 0, STAGE_W + bleedX * 2, view.stageH)
+    }
+    ctx.restore()
+  }
+
+  private drawPitchMoodAtmosphere(
+    mood: PitchMood,
+    elapsedSec: number,
+    view: CameraView,
+    bleedX: number,
+    stageH: number,
+  ): void {
+    const {ctx} = this
+    ctx.save()
+    if (mood === 'fog') {
+      const driftA = Math.sin(elapsedSec * 0.45) * 42
+      const driftB = Math.cos(elapsedSec * 0.32) * 36
+      ctx.fillStyle = 'rgba(241, 245, 249, 0.32)'
+      ctx.beginPath()
+      ctx.ellipse(
+        STAGE_W / 2 + driftA,
+        view.goalLineY - 24,
+        240,
+        34,
+        0,
+        0,
+        Math.PI * 2,
+      )
+      ctx.fill()
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.26)'
+      ctx.beginPath()
+      ctx.ellipse(
+        STAGE_W / 2 + driftB,
+        view.goalLineY + 28,
+        260 + bleedX * 0.1,
+        38,
+        0,
+        0,
+        Math.PI * 2,
+      )
+      ctx.fill()
+    } else if (mood === 'snow') {
+      for (let i = 0; i < 24; i++) {
+        const speed = 26 + (i % 5) * 8
+        const fx =
+          ((i * 53 + Math.sin(elapsedSec * 1.4 + i) * 18) % (STAGE_W + 40)) - 20
+        const fy = (elapsedSec * speed + i * 47) % stageH
+        const rad = 2.4 + (i % 3) * 1.1
+        ctx.fillStyle = '#ffffff'
+        ctx.strokeStyle = 'rgba(26, 42, 107, 0.35)'
+        ctx.lineWidth = 1.1
+        ctx.beginPath()
+        ctx.arc(fx, fy, rad, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.stroke()
+      }
+    }
+    ctx.restore()
+  }
+
+  private drawCenterPostObstacle(
+    view: CameraView,
+    wx: number,
+    heightZ: number,
+  ): void {
+    const {ctx} = this
+    const bot = projectInto(wx, 0.96, 0, view, SCRATCH_PT_A)
+    const top = projectInto(wx, 0.96, heightZ, view, SCRATCH_PT_B)
+    const postW = Math.max(6, 12 * bot.scale)
+    ctx.save()
+    ctx.fillStyle = '#e2e8f0'
+    ctx.strokeStyle = '#1a2a6b'
+    ctx.lineWidth = 2.6
+    ctx.beginPath()
+    ctx.roundRect(
+      bot.x - postW / 2,
+      top.y,
+      postW,
+      Math.max(4, bot.y - top.y),
+      postW * 0.35,
+    )
+    ctx.fill()
+    ctx.stroke()
+    ctx.restore()
+  }
+
+  private drawForegroundObstacles(
+    elapsedSec: number,
+    view: CameraView,
+    obstacles: readonly FieldObstacle[],
+  ): void {
+    for (const obs of obstacles) {
+      if (obs.kind === 'post') continue
+      const pt = projectInto(obs.wx, obs.wy, 0, view, SCRATCH_PT_A)
+      const obsScale =
+        view.keeperScale * (pt.scale / project(0, 0.95, 0, view).scale)
+      if (obs.kind === 'wall_player') {
+        drawDefenderDummy(
+          this.ctx,
+          pt.x,
+          pt.y,
+          obsScale,
+          elapsedSec,
+          obs.jerseyNum ?? 2,
+        )
+      } else if (obs.kind === 'cone') {
+        drawTrainingCone(this.ctx, pt.x, pt.y, obsScale)
+      }
+    }
   }
 }
 
@@ -3030,21 +3881,24 @@ export function isShotCaughtByKeeper(
   ballZ: number,
   keeperWx: number,
   view: CameraView = DEFAULT_CAMERA_VIEW,
+  crossbarZ = CROSSBAR_Z,
+  sizeMult = 1.0,
 ): boolean {
-  if (ballZ > CROSSBAR_Z - 0.01) return false
+  if (ballZ > crossbarZ - 0.01) return false
 
   const relScale = (1 + view.depthScale) / (1 + view.depthScale * 0.95)
   const pxPerUnitX = GOAL_HALF_WIDTH_PX * relScale
   const pxPerUnitZ = view.goalHeightPx * relScale
   const ballR = BALL_RADIUS_W * 0.85
+  const effectiveKeeperScale = view.keeperScale * sizeMult
 
   for (let i = 0; i < KEEPER_HIT_PARTS.length; i++) {
     const part = KEEPER_HIT_PARTS[i]
     if (!part) continue
-    const partWx = keeperWx + (part.cx * view.keeperScale) / pxPerUnitX
-    const partWz = (-part.cy * view.keeperScale) / pxPerUnitZ
-    const rx = (part.rx * view.keeperScale) / pxPerUnitX + ballR
-    const rz = (part.rz * view.keeperScale) / pxPerUnitZ + ballR
+    const partWx = keeperWx + (part.cx * effectiveKeeperScale) / pxPerUnitX
+    const partWz = (-part.cy * effectiveKeeperScale) / pxPerUnitZ
+    const rx = (part.rx * effectiveKeeperScale) / pxPerUnitX + ballR
+    const rz = (part.rz * effectiveKeeperScale) / pxPerUnitZ + ballR
     const nx = (ballX - partWx) / rx
     const nz = (ballZ - partWz) / rz
     if (nx * nx + nz * nz <= 1) return true

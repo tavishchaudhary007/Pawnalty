@@ -1,4 +1,6 @@
 import {context, getWebViewMode, requestExpandedMode} from '@devvit/web/client'
+import {FEATURES} from '../shared/features.ts'
+import {DAILY_TWISTS, getTwistForWeekday} from '../shared/twists.ts'
 import {MUTE_STORAGE_KEY, SoundEffects} from './game/audio.ts'
 import {drawFourPointSparkle, OUTLINE_NAVY, traceStar} from './game/crests.ts'
 import {drawBannerHorizontalDiveDog} from './game/dogs.ts'
@@ -9,6 +11,7 @@ import {
   drawBannerStandsAndTurf,
   getOrBuildBannerStaticCache,
 } from './splash_layers.ts'
+import {createTwistCardArt} from './ui/twist-cards.ts'
 
 const bannerShell = document.getElementById('banner-shell') as HTMLElement
 const bannerCard = document.getElementById('banner-card') as HTMLButtonElement
@@ -131,7 +134,11 @@ function shouldUseExpandedMode(): boolean {
   return window.innerWidth < 360 || window.innerHeight < 380
 }
 
+let leavingSplash = false
+
 function openMenu(ev: MouseEvent): void {
+  leavingSplash = true
+  audio.stopOpeningScreen()
   if (shouldUseExpandedMode()) {
     // Stop inline banner loop before opening the expanded game view on mobile.
     audio.stopOpeningScreen()
@@ -142,11 +149,8 @@ function openMenu(ev: MouseEvent): void {
       // Fall back to inline navigation below.
     }
   }
-  // If browser autoplay blocked the opening sound before clicking through on desktop,
-  // hand it off cleanly so the first unlocked screen plays it.
-  if (!audio.isMuted() && !audio.hasPlayedOpening()) {
-    audio.setPendingOpeningFlag(true)
-  }
+  // The splash music belongs to the splash only: the menu does not pick it up.
+  audio.stopOpeningScreen()
   window.location.href = `game.html${window.location.hash}`
 }
 
@@ -154,27 +158,23 @@ function init(): void {
   updateMuteIcon()
   setCloseIcon()
 
-  void audio.playOpeningScreen(false, true).then(started => {
-    if (started || audio.isMuted()) return
-    const cleanup = () => {
-      window.removeEventListener('pointerdown', playOnFirstGesture, true)
-      window.removeEventListener('keydown', playOnFirstGesture, true)
-    }
-    const playOnFirstGesture = (ev: Event) => {
-      if (muteBtn.contains(ev.target as Node | null)) return
-      if (closeBtn.contains(ev.target as Node | null)) return
-      cleanup()
-      audio.unlock()
-      void audio.playOpeningScreen(false, true)
-    }
-    window.addEventListener('pointerdown', playOnFirstGesture, true)
-    window.addEventListener('keydown', playOnFirstGesture, true)
-  })
+  // The feed view is silent. Sound starts only when the player taps inside this post,
+  // and a tap also takes the sound back if another Pawnalty post had it.
+  const playOnGesture = (ev: Event) => {
+    if (audio.isMuted() || leavingSplash) return
+    if (muteBtn.contains(ev.target as Node | null)) return
+    if (closeBtn.contains(ev.target as Node | null)) return
+    if (audio.isOpeningPlaying()) return
+    audio.unlock()
+    void audio.playOpeningScreen(false, true)
+  }
+  window.addEventListener('pointerdown', playOnGesture, true)
+  window.addEventListener('keydown', playOnGesture, true)
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       if (hiddenStartedMs === 0) hiddenStartedMs = performance.now()
-      audio.stopOpeningScreen()
+      audio.pauseForHidden()
       stopRenderLoop()
       return
     }
@@ -188,9 +188,8 @@ function init(): void {
       if (viewportVisible) {
         startRenderLoop()
       }
-      if (!audio.isMuted()) {
-        void audio.playOpeningScreen(false, true)
-      }
+      // Resume only what was playing before, from where it stopped. Never replay the sting.
+      audio.resumeAfterVisible()
     }
   })
 
@@ -433,6 +432,46 @@ function drawBanner(elapsedSec: number): void {
   // 7. Tilted "Pawnalty" logo with green script word, teal 5-point star & popping white caps.
   drawBannerLogo(ctx, w, h, elapsedSec)
 
+  // 8. Custom Shootout banner pill when this post is a player-created Shootout.
+  const pd = context?.postData as
+    | {kind?: string; postTitle?: string; ruleset?: {rules?: {target?: number}}}
+    | undefined
+  if (pd?.kind === 'shootout') {
+    drawBannerShootoutPill(ctx, w, h, pd.postTitle, pd.ruleset?.rules?.target)
+  }
+
+  ctx.restore()
+}
+
+function drawBannerShootoutPill(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  rawTitle?: string,
+  target?: number,
+): void {
+  const labelTitle = (rawTitle ?? 'Custom Shootout').slice(0, 28)
+  const label = target
+    ? `SHOOTOUT · TARGET ${target}`
+    : labelTitle.toUpperCase()
+  ctx.save()
+  ctx.font = `800 ${Math.max(10, Math.round(h * 0.048))}px "Fredoka", "Nunito", ui-rounded, sans-serif`
+  const padX = 10
+  const pillW = Math.min(w * 0.56, ctx.measureText(label).width + padX * 2)
+  const pillH = Math.max(20, Math.round(h * 0.095))
+  const px = 14
+  const py = h - pillH - 12
+  ctx.fillStyle = '#fde047'
+  ctx.strokeStyle = OUTLINE_NAVY
+  ctx.lineWidth = 2.2
+  ctx.beginPath()
+  ctx.roundRect(px, py, pillW, pillH, 999)
+  ctx.fill()
+  ctx.stroke()
+  ctx.fillStyle = OUTLINE_NAVY
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(label, px + pillW / 2, py + pillH / 2 + 0.5, pillW - padX)
   ctx.restore()
 }
 
@@ -578,3 +617,23 @@ window.addEventListener('beforeunload', () => {
 })
 
 init()
+
+/** Daily posts: DOM twist card badge over the banner (never on the canvas). */
+function mountTwistBadge(): void {
+  if (!FEATURES.twistCards) return
+  const pd = context?.postData as
+    | {kind?: string; postTitle?: string}
+    | undefined
+  if (pd?.kind === 'shootout') return
+  const named = DAILY_TWISTS.find(t => pd?.postTitle?.includes(t.name))
+  const twist =
+    named ?? getTwistForWeekday(((new Date().getUTCDay() + 6) % 7) + 1)
+  const badge = document.createElement('div')
+  badge.className = 'splash-twist'
+  const label = document.createElement('span')
+  label.className = 'splash-twist-label'
+  label.textContent = `${twist.name} ${twist.dayName}`
+  badge.append(createTwistCardArt(twist.id), label)
+  bannerShell.append(badge)
+}
+mountTwistBadge()

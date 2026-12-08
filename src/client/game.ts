@@ -1,49 +1,98 @@
 import {
   canRunAsUser,
+  connectRealtime,
   context,
+  disconnectRealtime,
   exitExpandedMode,
   getWebViewMode,
+  navigateTo,
   showToast,
 } from '@devvit/web/client'
 import {
   buildTeamVisuals,
+  type ChallengeSummary,
+  type CreatorShootoutStats,
   formatFullGoals,
   formatLeagueGameOverLine,
   formatShareComment,
+  formatShootoutShareComment,
   formatShortGoals,
   type GameInitRsp,
+  GLOBAL_REALTIME_CHANNEL,
+  getMilestoneRing,
+  getPostRealtimeChannel,
   type LeaderboardEntry,
   type LeaderboardRsp,
   type LeagueSnapshot,
+  type LiveScoreRealtimeMsg,
   normalizeSubredditInput,
   type PickedTeam,
   type PlayMode,
+  runTag,
+  type ShootoutBrowseItem,
+  type ShootoutBrowseRsp,
+  type ShootoutBrowseSort,
+  type ShootoutSummary,
+  type StreakSummary,
   type SubmitScoreRsp,
   sanitizeShareNote,
   type TeamLookupRsp,
   type TeamStanding,
   type TeamSuggestion,
 } from '../shared/api.ts'
+import {FEATURES} from '../shared/features.ts'
+import {
+  CLASSIC_RULESET,
+  decodeRulesetCode,
+  encodeRulesetCode,
+  hashRuleset,
+  type RulesetV1,
+  randomizeFunRuleset,
+  summarizeRuleset,
+} from '../shared/ruleset.ts'
+import {STREAK_TUNING} from '../shared/twists.ts'
 import {
   ApiError,
+  fetchBrowseShootouts,
+  fetchConsumeRevive,
+  fetchCreateShootout,
+  fetchDeleteShootout,
+  fetchDismissPlayInfo,
+  fetchEditShootout,
+  fetchGoal,
   fetchInit,
   fetchLeaderboard,
   fetchLookupTeam,
+  fetchMarketMatch,
+  fetchMarketMine,
+  fetchMarketStake,
+  fetchMarketTop,
+  fetchMatchesToday,
   fetchPickTeam,
   fetchShareScore,
+  fetchShootoutSummary,
   fetchStartRun,
   fetchSubmitScore,
   fetchSubscribeSubreddit,
   fetchTeamSuggestions,
+  fetchTomorrow,
+  markTomorrowSeen,
 } from './fetch.ts'
 import {MUTE_STORAGE_KEY, SoundEffects} from './game/audio.ts'
 import {createTeamBadgeElement, preloadTeamLogo} from './game/crests.ts'
 import {drawFlatSoccerBall, drawKeeperHeadPeek} from './game/dogs.ts'
 import {PenaltyGameEngine} from './game/engine.ts'
+import {journeys} from './telemetry.ts'
+import {showNumber} from './ui/count.ts'
 import {
   buildPrimaryMatchPair,
+  createGuestBadge,
   invalidateRenderCache,
   type MatchPair,
+  markPlayInfoDismissed,
+  mergeRealtimeScoreUpdate,
+  readPlayInfoDismissed,
+  renderChallengeCard,
   renderHallOfFame,
   renderLeagueMatchCard,
   renderLeagueTableView,
@@ -53,10 +102,24 @@ import {
   renderRowsSkeleton,
   renderSideLeagueFixture,
   renderStandingsRows,
+  resolveClassicCornerTarget,
 } from './ui/leaderboard.ts'
+import {LiveMatchesSection} from './ui/live-matches.ts'
+import {MarketUI, renderTopPredictors} from './ui/market.ts'
+import {RewardFx} from './ui/reward-fx.ts'
+import {
+  type BuilderGroup,
+  type BuilderState,
+  renderBrowseList,
+  renderBuilderKnobs,
+  renderCreatorStatsStrip,
+  renderShootoutLanding,
+  resolveBuilderDisplayName,
+} from './ui/shootout.ts'
+import {TomorrowCard} from './ui/tomorrow.ts'
 
-type AppScreen = 'menu' | 'picker' | 'play'
-type MenuTab = 'results' | 'play' | 'standings'
+type AppScreen = 'menu' | 'picker' | 'play' | 'shootout' | 'builder'
+type MenuTab = 'results' | 'play' | 'standings' | 'browse'
 type LookupCandidate = Extract<TeamLookupRsp, {valid: true}>['team']
 
 const appShellEl = document.querySelector('.app-shell') as HTMLElement
@@ -67,11 +130,16 @@ const stadiumBgCanvas = document.getElementById(
 const screenMenu = document.getElementById('screen-menu') as HTMLElement
 const screenPicker = document.getElementById('screen-picker') as HTMLElement
 const screenPlay = document.getElementById('screen-play') as HTMLElement
+const screenShootout = document.getElementById('screen-shootout') as HTMLElement
+const screenBuilder = document.getElementById('screen-builder') as HTMLElement
 
 // Game Menu elements
 const menuHeaderCanvas = document.getElementById(
   'menu-header-canvas',
 ) as HTMLCanvasElement
+const menuMuteBtn = document.getElementById(
+  'menu-mute-btn',
+) as HTMLButtonElement
 const menuCloseBtn = document.getElementById(
   'menu-close-btn',
 ) as HTMLButtonElement
@@ -82,9 +150,31 @@ const tabPlayBtn = document.getElementById('tab-play') as HTMLButtonElement
 const tabStandingsBtn = document.getElementById(
   'tab-standings',
 ) as HTMLButtonElement
+const tabBrowseBtn = document.getElementById('tab-browse') as HTMLButtonElement
 const panelPlay = document.getElementById('panel-play') as HTMLElement
 const panelStandings = document.getElementById('panel-standings') as HTMLElement
 const panelResults = document.getElementById('panel-results') as HTMLElement
+const panelBrowse = document.getElementById('panel-browse') as HTMLElement
+const browseSortHotBtn = document.getElementById(
+  'browse-sort-hot',
+) as HTMLButtonElement
+const browseSortNewBtn = document.getElementById(
+  'browse-sort-new',
+) as HTMLButtonElement
+const browseSortBrutalBtn = document.getElementById(
+  'browse-sort-brutal',
+) as HTMLButtonElement
+const browseListEl = document.getElementById('browse-list') as HTMLDivElement
+const browsePagerEl = document.getElementById('browse-pager') as HTMLDivElement
+const browsePrevBtn = document.getElementById(
+  'browse-prev-btn',
+) as HTMLButtonElement
+const browsePageLabelEl = document.getElementById(
+  'browse-page-label',
+) as HTMLSpanElement
+const browseNextBtn = document.getElementById(
+  'browse-next-btn',
+) as HTMLButtonElement
 const menuErrorRow = document.getElementById('menu-error-row') as HTMLElement
 const menuErrorText = document.getElementById(
   'menu-error-text',
@@ -101,6 +191,15 @@ const menuTeamLabel = document.getElementById(
 const menuTeamName = document.getElementById(
   'menu-team-name',
 ) as HTMLSpanElement
+const menuSettingsBtn = document.getElementById(
+  'menu-settings-btn',
+) as HTMLButtonElement
+const menuSettingsPanel = document.getElementById(
+  'menu-settings-panel',
+) as HTMLDivElement
+const menuWinterStateEl = document.getElementById(
+  'menu-winter-state',
+) as HTMLSpanElement
 const menuChangeTeamBtn = document.getElementById(
   'menu-change-team-btn',
 ) as HTMLButtonElement
@@ -110,6 +209,9 @@ const dismissPlayInfoBtn = document.getElementById(
 ) as HTMLButtonElement
 const matchCardsList = document.getElementById(
   'match-cards-list',
+) as HTMLDivElement
+const challengeCardSlotEl = document.getElementById(
+  'challenge-card-slot',
 ) as HTMLDivElement
 const standingsViewOverallBtn = document.getElementById(
   'standings-view-overall-btn',
@@ -157,6 +259,328 @@ const resultsTotalListEl = document.getElementById(
 const resultsMaxListEl = document.getElementById(
   'results-max-list',
 ) as HTMLDivElement
+const menuCreatorStatsEl = document.getElementById(
+  'menu-creator-stats',
+) as HTMLDivElement
+const openBuilderBtn = document.getElementById(
+  'open-builder-btn',
+) as HTMLButtonElement
+const playExtrasEl = document.getElementById('play-extras') as HTMLDivElement
+const shootoutThreadBtn = document.getElementById(
+  'shootout-thread-btn',
+) as HTMLButtonElement
+const shootoutMoreBtn = document.getElementById(
+  'shootout-more-btn',
+) as HTMLButtonElement
+const shootoutMoreMenu = document.getElementById(
+  'shootout-more-menu',
+) as HTMLDivElement
+const shootoutEditBtn = document.getElementById(
+  'shootout-edit-btn',
+) as HTMLButtonElement
+const shootoutDeleteBtn = document.getElementById(
+  'shootout-delete-btn',
+) as HTMLButtonElement
+const shootoutHeroEl = document.getElementById('shootout-hero') as HTMLElement
+const shootoutDeletedMsgEl = document.getElementById(
+  'shootout-deleted-msg',
+) as HTMLElement
+const shootoutUpdatedBannerEl = document.getElementById(
+  'shootout-updated-banner',
+) as HTMLElement
+const shootoutUpdatedBtn = document.getElementById(
+  'shootout-updated-btn',
+) as HTMLButtonElement
+const deleteConfirmModal = document.getElementById(
+  'delete-confirm-modal',
+) as HTMLDivElement
+const deleteModalErrorEl = document.getElementById(
+  'delete-modal-error',
+) as HTMLElement
+const deleteCancelBtn = document.getElementById(
+  'delete-cancel-btn',
+) as HTMLButtonElement
+const deleteConfirmBtn = document.getElementById(
+  'delete-confirm-btn',
+) as HTMLButtonElement
+const menuBodyEl = document.querySelector(
+  '#screen-menu .menu-body',
+) as HTMLElement
+const menuWinterBtn = document.getElementById(
+  'menu-winter-btn',
+) as HTMLButtonElement
+const alsoLiveEl = document.getElementById('also-live') as HTMLElement
+const byId = (id: string): HTMLElement =>
+  document.getElementById(id) as HTMLElement
+const menuFpChip = byId('menu-fp-chip')
+/** Tomorrow card and chip. Shown at most once per UTC day, only at an exit point. */
+const tomorrow = new TomorrowCard(
+  {
+    chip: byId('tomorrow-chip'),
+    modal: byId('tomorrow-modal'),
+    closeBtn: byId('tomorrow-close-btn'),
+    doneBtn: byId('tomorrow-done-btn'),
+    matchup: byId('tomorrow-matchup'),
+    projectedNote: byId('tomorrow-projected-note'),
+    countdown: byId('tomorrow-countdown'),
+    streak: byId('tomorrow-streak'),
+    freeze: byId('tomorrow-freeze'),
+    revive: byId('tomorrow-revive'),
+    prediction: byId('tomorrow-prediction'),
+  },
+  {
+    fetchData: fetchTomorrow,
+    markSeen: markTomorrowSeen,
+    isGuest: () => username === null,
+  },
+)
+/** Fan Points market: one-tap W/D/L row, underdog banner and the pick sheet. */
+const market = new MarketUI(
+  {
+    pickRows: [byId('market-pick-row'), byId('go-market-row')],
+    underdogBanners: [byId('underdog-banner'), byId('go-underdog-banner')],
+    modal: byId('market-modal'),
+    title: byId('market-title'),
+    lock: byId('market-lock'),
+    balance: byId('market-balance'),
+    outcomes: byId('market-outcomes'),
+    stakeBtns: byId('market-stakes'),
+    mine: byId('market-mine'),
+    error: byId('market-error'),
+    closeBtn: byId('market-close-btn'),
+    disclaimer: byId('market-disclaimer'),
+  },
+  {
+    fetchMatch: fetchMarketMatch,
+    fetchMine: fetchMarketMine,
+    stake: async (matchId, outcome, amount) => {
+      const view = await fetchMarketStake(matchId, outcome, amount)
+      // The League chip shows the player's pick, so refresh it.
+      void tomorrow.load()
+      return view
+    },
+    onShareUnderdog: note => openShareConfirmModal(note),
+    canShare: () =>
+      username !== null &&
+      !hasSharedRun &&
+      liveGoalsRun > 0 &&
+      !byId('gameover-overlay').classList.contains('hidden'),
+    onWin: fp =>
+      rewardFx.play({kind: 'win', value: fp, label: 'Prediction won'}),
+  },
+)
+/** Reward moments: menu and Game Over only, never while a kick can happen. */
+const rewardFx = new RewardFx(
+  document.querySelector('.stage-frame') as HTMLElement,
+  () =>
+    currentScreen !== 'play' ||
+    !byId('gameover-overlay').classList.contains('hidden'),
+)
+/** Runs finished in this session; the full card needs at least one. */
+let runsThisSession = 0
+const liveMatches = new LiveMatchesSection(alsoLiveEl, {
+  fetchPage: (cursor, limit) => fetchMatchesToday(cursor, limit),
+  // A tapped row is highlighted (inside LiveMatchesSection) and opens its market.
+  // Ghost matches have no market.
+  onOpen: row => {
+    if (row.teamB) void market.openSheet(row.id)
+  },
+})
+
+const FIRST_SHOT_STORAGE_KEY = 'pawnalty-first-shot-done'
+const firstShotHintEl = document.getElementById(
+  'first-shot-hint',
+) as HTMLDivElement
+let firstShotTimers: number[] = []
+
+function hasTakenFirstShot(): boolean {
+  try {
+    return localStorage.getItem(FIRST_SHOT_STORAGE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function positionFirstShotHint(): void {
+  if (firstShotHintEl.classList.contains('hidden')) return
+  const pt = engine?.getBallClientPoint()
+  if (!pt) return
+  const host = screenPlay.getBoundingClientRect()
+  firstShotHintEl.style.left = `${Math.round(pt.x - host.left)}px`
+  firstShotHintEl.style.top = `${Math.round(pt.y - host.top)}px`
+}
+
+/** Ghost hand swipes up over the ball until the player's first ever shot. */
+function showFirstShotHint(): void {
+  if (hasTakenFirstShot()) return
+  firstShotHintEl.classList.remove('hidden')
+  positionFirstShotHint()
+  // Layout can settle a moment after the screen switches; re-place twice, no frame loop.
+  firstShotTimers.push(
+    window.setTimeout(positionFirstShotHint, 250),
+    window.setTimeout(positionFirstShotHint, 900),
+  )
+}
+
+function hideFirstShotHint(markDone: boolean): void {
+  for (const id of firstShotTimers) window.clearTimeout(id)
+  firstShotTimers = []
+  firstShotHintEl.classList.add('hidden')
+  if (!markDone) return
+  try {
+    localStorage.setItem(FIRST_SHOT_STORAGE_KEY, '1')
+  } catch {
+    // Without storage the hint shows again next visit; harmless.
+  }
+}
+
+window.addEventListener('resize', positionFirstShotHint)
+
+const WINTER_SKIN_STORAGE_KEY = 'pawnalty-winter-skin'
+
+function readWinterSkin(): boolean {
+  try {
+    return localStorage.getItem(WINTER_SKIN_STORAGE_KEY) !== 'off'
+  } catch {
+    return true
+  }
+}
+
+/** Winter skin (snow pitch, beanie keeper). On by default; the player can turn it off. */
+let winterSkinOn = readWinterSkin()
+// Christmas side panels and backdrop follow the same switch as the pitch.
+document.body.classList.toggle('winter', winterSkinOn)
+
+function syncWinterButton(): void {
+  document.body.classList.toggle('winter', winterSkinOn)
+  menuWinterBtn.setAttribute('aria-checked', String(winterSkinOn))
+  menuWinterStateEl.textContent = winterSkinOn ? 'On' : 'Off'
+}
+
+function setSettingsOpen(open: boolean): void {
+  menuSettingsPanel.classList.toggle('hidden', !open)
+  menuSettingsBtn.setAttribute('aria-expanded', String(open))
+}
+
+function setWinterSkin(on: boolean): void {
+  winterSkinOn = on
+  try {
+    localStorage.setItem(WINTER_SKIN_STORAGE_KEY, on ? 'on' : 'off')
+  } catch {
+    // Storage may be blocked in a restricted webview; the choice still applies this session.
+  }
+  engine?.setWinterSkin(on)
+  syncWinterButton()
+}
+
+/** Repaints live scores only while the Play tab is the visible panel. */
+function syncLiveMatchesActive(): void {
+  liveMatches.setActive(
+    currentScreen === 'menu' &&
+      !panelPlay.classList.contains('hidden') &&
+      selectedPlayMode === 'league',
+  )
+}
+
+// Shootout Post Landing elements
+const shootoutHomeBtn = document.getElementById(
+  'shootout-home-btn',
+) as HTMLButtonElement
+const shootoutDiffBadgeEl = document.getElementById(
+  'shootout-diff-badge',
+) as HTMLSpanElement
+const shootoutTitleEl = document.getElementById(
+  'shootout-title',
+) as HTMLHeadingElement
+const shootoutCreatorEl = document.getElementById(
+  'shootout-creator',
+) as HTMLSpanElement
+const shootoutRemixMetaEl = document.getElementById(
+  'shootout-remix-meta',
+) as HTMLParagraphElement
+const shootoutRulesLineEl = document.getElementById(
+  'shootout-rules-line',
+) as HTMLDivElement
+const shootoutShareCodeEl = document.getElementById(
+  'shootout-share-code',
+) as HTMLSpanElement
+const shootoutCopyCodeBtn = document.getElementById(
+  'shootout-copy-code-btn',
+) as HTMLButtonElement
+const shootoutClearRateEl = document.getElementById(
+  'shootout-clear-rate',
+) as HTMLSpanElement
+const shootoutCreatorBestEl = document.getElementById(
+  'shootout-creator-best',
+) as HTMLSpanElement
+const shootoutYourBestEl = document.getElementById(
+  'shootout-your-best',
+) as HTMLSpanElement
+const shootoutPlayBtn = document.getElementById(
+  'shootout-play-btn',
+) as HTMLButtonElement
+const shootoutRemixBtn = document.getElementById(
+  'shootout-remix-btn',
+) as HTMLButtonElement
+const shootoutLbListEl = document.getElementById(
+  'shootout-lb-list',
+) as HTMLDivElement
+
+// Builder screen elements
+const builderCancelBtn = document.getElementById(
+  'builder-cancel-btn',
+) as HTMLButtonElement
+const builderRemixBannerEl = document.getElementById(
+  'builder-remix-banner',
+) as HTMLParagraphElement
+const builderSummaryLineEl = document.getElementById(
+  'builder-summary-line',
+) as HTMLDivElement
+const builderNameInput = document.getElementById(
+  'builder-name-input',
+) as HTMLInputElement
+const builderNameErrEl = document.getElementById(
+  'builder-name-err',
+) as HTMLParagraphElement
+const builderCodeInput = document.getElementById(
+  'builder-code-input',
+) as HTMLInputElement
+const builderCodeLoadBtn = document.getElementById(
+  'builder-code-load-btn',
+) as HTMLButtonElement
+const builderCodeErrEl = document.getElementById(
+  'builder-code-err',
+) as HTMLParagraphElement
+const builderCurrentCodeEl = document.getElementById(
+  'builder-current-code',
+) as HTMLParagraphElement
+const builderTabKeeperBtn = document.getElementById(
+  'builder-tab-keeper',
+) as HTMLButtonElement
+const builderTabGoalBtn = document.getElementById(
+  'builder-tab-goal',
+) as HTMLButtonElement
+const builderTabBallBtn = document.getElementById(
+  'builder-tab-ball',
+) as HTMLButtonElement
+const builderTabRulesBtn = document.getElementById(
+  'builder-tab-rules',
+) as HTMLButtonElement
+const builderKnobsBodyEl = document.getElementById(
+  'builder-knobs-body',
+) as HTMLDivElement
+const builderClearGateEl = document.getElementById(
+  'builder-clear-gate',
+) as HTMLDivElement
+const builderRandomBtn = document.getElementById(
+  'builder-random-btn',
+) as HTMLButtonElement
+const builderTestBtn = document.getElementById(
+  'builder-test-btn',
+) as HTMLButtonElement
+const builderPostBtn = document.getElementById(
+  'builder-post-btn',
+) as HTMLButtonElement
 
 // Desktop side panels (visible at >=900px only)
 const sideStandingsListEl = document.getElementById(
@@ -236,6 +660,10 @@ const hudLeftCrest = document.getElementById('hud-left-crest') as HTMLDivElement
 const hudLeftTotal = document.getElementById(
   'hud-left-total',
 ) as HTMLSpanElement
+const hudRankUpEl = document.getElementById('hud-rank-up') as HTMLSpanElement
+const hudRightSideEl = document.getElementById(
+  'hud-right-side',
+) as HTMLDivElement
 const hudRightTotal = document.getElementById(
   'hud-right-total',
 ) as HTMLSpanElement
@@ -246,10 +674,20 @@ const hudRightCrest = document.getElementById(
 const gameoverOverlay = document.getElementById(
   'gameover-overlay',
 ) as HTMLDivElement
-const goTeamBadge = document.getElementById('go-team-badge') as HTMLDivElement
-const goTeamName = document.getElementById('go-team-name') as HTMLSpanElement
-const goChangeTeamBtn = document.getElementById(
-  'go-change-team-btn',
+const reviveOverlayEl = document.getElementById(
+  'revive-overlay',
+) as HTMLDivElement
+const reviveCountdownBadgeEl = document.getElementById(
+  'revive-countdown-badge',
+) as HTMLSpanElement
+const reviveTimerFillEl = document.getElementById(
+  'revive-timer-fill',
+) as HTMLDivElement
+const reviveAcceptBtn = document.getElementById(
+  'revive-accept-btn',
+) as HTMLButtonElement
+const reviveDeclineBtn = document.getElementById(
+  'revive-decline-btn',
 ) as HTMLButtonElement
 const goTotalGoalsEl = document.getElementById(
   'go-total-goals',
@@ -258,12 +696,25 @@ const goBestGameEl = document.getElementById('go-best-game') as HTMLSpanElement
 const goLeagueLineEl = document.getElementById(
   'go-league-line',
 ) as HTMLParagraphElement
+const goStreakRowEl = document.getElementById('go-streak-row') as HTMLDivElement
+const goStreakPillEl = document.getElementById(
+  'go-streak-pill',
+) as HTMLSpanElement
+const goChallengePillEl = document.getElementById(
+  'go-challenge-pill',
+) as HTMLSpanElement
+const goStreakCelebrationEl = document.getElementById(
+  'go-streak-celebration',
+) as HTMLSpanElement
 const goPlayAgainBtn = document.getElementById(
   'go-play-again-btn',
 ) as HTMLButtonElement
 const goShareBtn = document.getElementById('go-share-btn') as HTMLButtonElement
 const goViewStandingsBtn = document.getElementById(
   'go-view-standings-btn',
+) as HTMLButtonElement
+const goBackBuilderBtn = document.getElementById(
+  'go-back-builder-btn',
 ) as HTMLButtonElement
 const goSubscribeBtn = document.getElementById(
   'go-subscribe-btn',
@@ -331,7 +782,27 @@ let initLoaded = false
 let tabRefreshSeq = 0
 let leagueSnapshot: LeagueSnapshot | null = null
 let leagueSnapshotAtMs = 0
-let selectedPlayMode: PlayMode = 'classic'
+let streakSummary: StreakSummary | null = null
+let challengeSummary: ChallengeSummary | null = null
+let creatorShootoutStats: CreatorShootoutStats | null = null
+let activeShootoutPost: ShootoutSummary | null = null
+const builderState: BuilderState = {
+  ruleset: {...CLASSIC_RULESET},
+  activeGroup: 'keeper',
+  customNameTouched: false,
+  name: '',
+  verifiedRulesHash: null,
+  isPosting: false,
+  parentId: null,
+  parentCreator: null,
+}
+let selectedBrowseSort: ShootoutBrowseSort = 'hot'
+let browsePage = 1
+let browseHasMore = false
+let browseReqSeq = 0
+let browseItems: ShootoutBrowseItem[] = []
+let browseLoadedKey = ''
+let selectedPlayMode: 'classic' | 'league' = 'classic'
 let activeRunMode: PlayMode = 'classic'
 let selectedStandingsView: 'overall' | 'league' | 'hof' = 'overall'
 let leagueCountdownTimerId: number | null = null
@@ -340,10 +811,23 @@ let activeMatchPair: MatchPair = buildPrimaryMatchPair(guestFallbackTeam, [])
 let activeYourTeam: TeamStanding = guestFallbackTeam
 let activeRivalTeam: TeamStanding = activeMatchPair.teamB
 let liveGoalsRun = 0
+let liveChallengePointsRun = 0
+/** Team goals when this run started (	eams data is frozen to it during the run). */
+let runBaseTeamGoals = 0
+/** Latest team total seen from a teammate's goal while this run is on. */
+let runForeignTeamTotal: number | null = null
+/** Goals of this run the server has confirmed (already inside any server team total). */
+let runConfirmedOwnGoals = 0
+let lastSavedShootoutPoints: number | null = null
 let hasSharedRun = false
 let isSubmittingShare = false
 let activeRunToken: string | null = null
 let activeRunTokenPromise: Promise<string | null> | null = null
+let activeRunRevivesAvailable = 0
+let usedReviveInRun = false
+let reviveCountdownTimerId: number | null = null
+let reviveDeadlineMs = 0
+let isResolvingRevive = false
 let activeRunSeq = 0
 let isLoadingInit = false
 let isSubmittingScore = false
@@ -352,6 +836,8 @@ let pendingScoreRetry: {
   teamId: string
   streak: number
   runToken: string
+  mode: PlayMode
+  challengePoints?: number
 } | null = null
 
 let currentScreen: AppScreen = 'menu'
@@ -360,6 +846,13 @@ let stadiumBgRafId: number | null = null
 let pickerRenderedKey = ''
 let resizeDebounceId: number | null = null
 let pendingGoalHudId: number | null = null
+let pendingRealtimeHudId: number | null = null
+let hudRankUpHideTimerId: number | null = null
+let lastClassicCornerTargetId: string | null = null
+let realtimeChannel: string | null = null
+let globalRealtimeConnected = false
+let lastSyncedAtMs = 0
+const seenRealtimeEventIds = new Set<string>()
 let hiddenStartedMs = 0
 let totalHiddenMs = 0
 let lastMenuTotalText = ''
@@ -369,7 +862,6 @@ let lastHudLeftText = ''
 let lastHudRightText = ''
 let lastHudLeftCrestKey = ''
 let lastHudRightCrestKey = ''
-let lastGoTeamPillKey = ''
 
 // Picker state
 let pickerReturnScreen: 'menu' | 'play' = 'menu'
@@ -392,34 +884,141 @@ function clearPendingGoalHud(): void {
     window.clearTimeout(pendingGoalHudId)
     pendingGoalHudId = null
   }
+  if (pendingRealtimeHudId !== null) {
+    window.clearTimeout(pendingRealtimeHudId)
+    pendingRealtimeHudId = null
+  }
+}
+
+function clearHudRankUp(): void {
+  if (hudRankUpHideTimerId !== null) {
+    window.clearTimeout(hudRankUpHideTimerId)
+    hudRankUpHideTimerId = null
+  }
+  hudRankUpEl.classList.remove('is-popping')
+  hudRankUpEl.classList.add('hidden')
+}
+
+function triggerHudRankUp(): void {
+  clearHudRankUp()
+  hudRankUpEl.classList.remove('hidden')
+  void hudRankUpEl.offsetWidth
+  hudRankUpEl.classList.add('is-popping')
+  hudRankUpHideTimerId = window.setTimeout(() => {
+    hudRankUpHideTimerId = null
+    hudRankUpEl.classList.remove('is-popping')
+    hudRankUpEl.classList.add('hidden')
+  }, 2400)
+}
+
+function safeShowToast(
+  arg: string | {text: string; appearance?: 'neutral' | 'success'},
+): void {
+  if (typeof (globalThis as {devvit?: unknown}).devvit === 'undefined') {
+    return
+  }
+  try {
+    if (typeof arg === 'string') {
+      showToast(arg)
+    } else {
+      showToast(arg)
+    }
+  } catch {
+    // Ignore when native Devvit toast bridge is unavailable (e.g. local preview).
+  }
+}
+
+async function safeCanRunAsUser(ev: MouseEvent): Promise<boolean> {
+  if (typeof (globalThis as {devvit?: unknown}).devvit === 'undefined') {
+    return true
+  }
+  return canRunAsUser(ev)
+}
+
+function toggleMuteState(): void {
+  const nextMuted = !audio.isMuted()
+  audio.setMuted(nextMuted)
+  if (!nextMuted) audio.unlock()
+  updatePlayMuteIcon()
+}
+
+let userDismissedPlayInfo = false
+
+function hidePlayInfoBanner(): void {
+  playInfoRow.classList.add('hidden')
+  playInfoRow.hidden = true
+  playInfoRow.style.display = 'none'
 }
 
 async function init(): Promise<void> {
   setupStaticIcons()
+  if (readPlayInfoDismissed()) {
+    userDismissedPlayInfo = true
+    hidePlayInfoBanner()
+  }
+  dismissPlayInfoBtn.addEventListener('click', ev => {
+    ev.preventDefault()
+    ev.stopPropagation()
+    userDismissedPlayInfo = true
+    markPlayInfoDismissed()
+    hidePlayInfoBanner()
+    if (username !== null) {
+      void fetchDismissPlayInfo().catch(() => {})
+    }
+  })
 
   engine = new PenaltyGameEngine(
     pitchCanvas,
     audio,
     {
-      onGoalScored: streak => {
+      onGoalScored: (streak, challengePoints) => {
         liveGoalsRun = streak
+        liveChallengePointsRun = challengePoints ?? streak
+        creditGoalNow(streak)
         clearPendingGoalHud()
         pendingGoalHudId = window.setTimeout(() => {
           pendingGoalHudId = null
           if (currentScreen !== 'play') return
           updateBottomHud(false)
-          if (personalBest > 0 && liveGoalsRun > personalBest) {
+          if (
+            activeRunMode !== 'shootout' &&
+            activeRunMode !== 'shootout_test' &&
+            personalBest > 0 &&
+            liveGoalsRun > personalBest
+          ) {
             newBestPill.classList.remove('hidden')
           }
         }, 0)
       },
-      onShotStart: () => {},
+      onShotStart: () => {
+        hideFirstShotHint(true)
+        // First kick released: one Journey.Start per run.
+        journeys.firstKick()
+      },
+      onShotResolved: (result, shotsTaken, maxShots) => {
+        journeys.shot(result, shotsTaken, maxShots, currentRunScore())
+      },
+      onMissOrSavePause: () => {
+        if (
+          (activeRunMode !== 'classic' && activeRunMode !== 'league') ||
+          usedReviveInRun ||
+          username === null ||
+          activeRunRevivesAvailable < 1
+        ) {
+          return false
+        }
+        showRevivePrompt()
+        return true
+      },
       onRoundEnd: result => {
+        liveChallengePointsRun = result.challengePoints ?? result.streak
+        reportRunEnd(result.streak)
         void handleRoundEnd(result.streak)
       },
     },
     pitchCrowdCanvas,
   )
+  engine.setWinterSkin(winterSkinOn)
 
   const scheduleDebouncedResizes = () => {
     if (resizeDebounceId !== null) {
@@ -457,10 +1056,30 @@ async function init(): Promise<void> {
   tabResultsBtn.addEventListener('click', () => setMenuTab('results'))
   tabPlayBtn.addEventListener('click', () => setMenuTab('play'))
   tabStandingsBtn.addEventListener('click', () => setMenuTab('standings'))
+  tabBrowseBtn.addEventListener('click', () => {
+    journeys.interaction('open_browse')
+    setMenuTab('browse')
+  })
+  browseSortHotBtn.addEventListener('click', () => setBrowseSort('hot'))
+  browseSortNewBtn.addEventListener('click', () => setBrowseSort('new'))
+  browseSortBrutalBtn.addEventListener('click', () => setBrowseSort('brutal'))
+  browsePrevBtn.addEventListener('click', () => {
+    if (browsePage > 1) {
+      void loadBrowseShootouts(selectedBrowseSort, browsePage - 1)
+    }
+  })
+  browseNextBtn.addEventListener('click', () => {
+    if (browseHasMore) {
+      void loadBrowseShootouts(selectedBrowseSort, browsePage + 1)
+    }
+  })
   resultsModeTotalBtn.addEventListener('click', () => setResultsMode('total'))
   resultsModeMaxBtn.addEventListener('click', () => setResultsMode('max'))
   modeClassicBtn.addEventListener('click', () => setPlayMode('classic'))
-  modeLeagueBtn.addEventListener('click', () => setPlayMode('league'))
+  modeLeagueBtn.addEventListener('click', () => {
+    journeys.interaction('open_league')
+    setPlayMode('league')
+  })
   standingsViewOverallBtn.addEventListener('click', () =>
     setStandingsView('overall'),
   )
@@ -469,23 +1088,41 @@ async function init(): Promise<void> {
   )
   standingsViewHofBtn.addEventListener('click', () => setStandingsView('hof'))
 
-  dismissPlayInfoBtn.addEventListener('click', () => {
-    playInfoRow.classList.add('hidden')
-  })
+  menuMuteBtn.addEventListener('click', toggleMuteState)
+  menuWinterBtn.addEventListener('click', () => setWinterSkin(!winterSkinOn))
+  syncWinterButton()
 
   menuRetryBtn.addEventListener('click', () => {
     void loadInitialData()
   })
 
   menuChangeTeamBtn.addEventListener('click', () => {
+    journeys.interaction('change_team')
+    setSettingsOpen(false)
     openTeamPicker({required: false, returnTo: 'menu'})
   })
-
-  goChangeTeamBtn.addEventListener('click', () => {
-    openTeamPicker({required: false, returnTo: 'play'})
+  menuSettingsBtn.addEventListener('click', ev => {
+    ev.stopPropagation()
+    setSettingsOpen(menuSettingsPanel.classList.contains('hidden'))
+  })
+  document.addEventListener('pointerdown', ev => {
+    if (menuSettingsPanel.classList.contains('hidden')) return
+    const target = ev.target as Node
+    if (
+      menuSettingsPanel.contains(target) ||
+      menuSettingsBtn.contains(target)
+    ) {
+      return
+    }
+    setSettingsOpen(false)
+  })
+  document.addEventListener('keydown', ev => {
+    if (ev.key === 'Escape') setSettingsOpen(false)
   })
 
-  menuCloseBtn.addEventListener('click', ev => {
+  /** Leaves the game for the post's home screen (same as the menu's close button). */
+  const leaveToHome = (ev: MouseEvent): void => {
+    journeys.leave()
     audio.stopOpeningScreen()
     audio.stopAmbientCrowd()
     try {
@@ -497,6 +1134,12 @@ async function init(): Promise<void> {
       // Fall through to inline banner return.
     }
     window.location.href = `splash.html${window.location.hash}`
+  }
+  // Back from the menu: the Tomorrow card shows first when it is due.
+  menuCloseBtn.addEventListener('click', ev => {
+    tomorrow.maybeShowThen(tomorrow.isEligible(runsThisSession, false), ev, e =>
+      leaveToHome(e ?? ev),
+    )
   })
 
   // Team picker listeners
@@ -534,31 +1177,242 @@ async function init(): Promise<void> {
   })
 
   // Play & Game Over listeners
-  playMuteBtn.addEventListener('click', () => {
-    const nextMuted = !audio.isMuted()
-    audio.setMuted(nextMuted)
-    if (!nextMuted) audio.unlock()
-    updatePlayMuteIcon()
-  })
+  playMuteBtn.addEventListener('click', toggleMuteState)
 
-  playExitBtn.addEventListener('click', () => {
+  const exitPlayScreen = (): void => {
+    journeys.leave()
     clearPendingGoalHud()
+    clearHudRankUp()
+    clearRevivePrompt()
+    goStreakRowEl.classList.add('hidden')
+    goChallengePillEl.classList.add('hidden')
+    goSubscribeBtn.classList.add('hidden')
     engine?.stop()
+    // Builder test runs return to the menu like any other run; "Back to Builder"
+    // on the Game Over screen is the way back to the Builder.
+    if (activeRunMode === 'shootout' && activeShootoutPost) {
+      renderShootoutLandingView()
+      showScreen('shootout')
+      return
+    }
     showScreen('menu')
     renderMenu()
+  }
+  playExitBtn.addEventListener('click', ev => {
+    // Mid-run never shows the card; the Game Over screen is an exit point.
+    const onGameOver = !gameoverOverlay.classList.contains('hidden')
+    const eligible = onGameOver && tomorrow.isEligible(runsThisSession, false)
+    // The card replaces the Game Over screen, so close it first.
+    if (eligible) gameoverOverlay.classList.add('hidden')
+    tomorrow.maybeShowThen(eligible, ev, exitPlayScreen)
+  })
+
+  openBuilderBtn.addEventListener('click', () => {
+    journeys.interaction('open_builder')
+    openBuilderScreen()
+  })
+
+  shootoutHomeBtn.addEventListener('click', () => {
+    if (shootoutFromBrowse) {
+      leaveBrowseShootout()
+      return
+    }
+    showScreen('menu')
+    setMenuTab('play')
+    renderMenu()
+  })
+
+  shootoutMoreBtn.addEventListener('click', ev => {
+    ev.stopPropagation()
+    setShootoutMenuOpen(shootoutMoreMenu.classList.contains('hidden'))
+  })
+  shootoutEditBtn.addEventListener('click', () => {
+    if (activeShootoutPost) startEditShootout(activeShootoutPost)
+  })
+  shootoutDeleteBtn.addEventListener('click', () => {
+    if (activeShootoutPost) openDeleteConfirm(activeShootoutPost.id)
+  })
+  deleteCancelBtn.addEventListener('click', closeDeleteConfirm)
+  deleteConfirmBtn.addEventListener('click', () => {
+    void confirmDeleteShootout()
+  })
+  deleteConfirmModal.addEventListener('click', ev => {
+    if (ev.target === deleteConfirmModal) closeDeleteConfirm()
+  })
+  shootoutUpdatedBtn.addEventListener('click', () => {
+    const next = activeShootoutPost?.updatedVersion
+    if (!next) return
+    void fetchShootoutSummary(next.id)
+      .then(summary => {
+        activeShootoutPost = summary
+        shootoutFromBrowse = summary.postId !== context?.postId
+        renderShootoutLandingView()
+        syncShootoutBackButton()
+      })
+      .catch(() => {
+        if (next.postUrl)
+          openShootoutPostThread(next.postUrl, 'updated version')
+      })
+  })
+  document.addEventListener('pointerdown', ev => {
+    const target = ev.target as Node
+    if (
+      !shootoutMoreMenu.classList.contains('hidden') &&
+      !shootoutMoreMenu.contains(target) &&
+      !shootoutMoreBtn.contains(target)
+    ) {
+      setShootoutMenuOpen(false)
+    }
+    if (!(target as HTMLElement).closest?.('.browse-card-wrap')) {
+      for (const open of browseListEl.querySelectorAll('.browse-card-menu')) {
+        open.classList.add('hidden')
+      }
+    }
+  })
+
+  shootoutThreadBtn.addEventListener('click', () => {
+    journeys.interaction('open_thread')
+    if (!activeShootoutPost) return
+    openShootoutPostThread(
+      activeShootoutPost.postUrl ??
+        `https://www.reddit.com/comments/${activeShootoutPost.postId.replace(/^t3_/, '')}`,
+      activeShootoutPost.title,
+    )
+  })
+
+  shootoutPlayBtn.addEventListener('click', () => {
+    journeys.interaction('play_shootout')
+    audio.unlock()
+    startPitchShootout('shootout')
+  })
+
+  shootoutRemixBtn.addEventListener('click', () => {
+    openRemixBuilderScreen()
+  })
+
+  shootoutCopyCodeBtn.addEventListener('click', () => {
+    if (!activeShootoutPost) return
+    const code =
+      activeShootoutPost.shareCode ??
+      encodeRulesetCode(activeShootoutPost.ruleset)
+    void navigator.clipboard?.writeText(code).catch(() => {})
+    shootoutCopyCodeBtn.textContent = 'Copied ✓'
+    window.setTimeout(() => {
+      shootoutCopyCodeBtn.textContent = 'Copy code'
+    }, 1500)
+  })
+
+  const builderCodeToggleBtn = document.getElementById(
+    'builder-code-toggle-btn',
+  ) as HTMLButtonElement
+  const builderCodeRowEl = document.getElementById(
+    'builder-code-row',
+  ) as HTMLDivElement
+  builderCodeToggleBtn.addEventListener('click', () => {
+    const open = builderCodeRowEl.classList.toggle('hidden') === false
+    builderCodeToggleBtn.setAttribute('aria-expanded', String(open))
+    if (open) builderCodeInput.focus()
+  })
+  builderCodeLoadBtn.addEventListener('click', () => {
+    handleLoadBuilderCode()
+  })
+  builderCodeInput.addEventListener('keydown', ev => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault()
+      handleLoadBuilderCode()
+    }
+  })
+
+  builderCancelBtn.addEventListener('click', () => {
+    editingShootoutId = null
+    editingOriginalHash = null
+    if (activeShootoutPost) {
+      renderShootoutLandingView()
+      showScreen('shootout')
+      return
+    }
+    showScreen('menu')
+    setMenuTab('play')
+    renderMenu()
+  })
+
+  const setBuilderTab = (group: BuilderGroup) => {
+    builderState.activeGroup = group
+    renderBuilderUI()
+  }
+  builderTabKeeperBtn.addEventListener('click', () => setBuilderTab('keeper'))
+  builderTabGoalBtn.addEventListener('click', () => setBuilderTab('goal'))
+  builderTabBallBtn.addEventListener('click', () => setBuilderTab('ball'))
+  builderTabRulesBtn.addEventListener('click', () => setBuilderTab('rules'))
+
+  builderNameInput.addEventListener('input', () => {
+    builderState.name = builderNameInput.value
+    builderState.customNameTouched = builderNameInput.value.trim().length > 0
+    renderBuilderValidationAndGate()
+  })
+
+  builderRandomBtn.addEventListener('click', () => {
+    builderState.ruleset = randomizeFunRuleset()
+    builderState.verifiedRulesHash = null
+    if (!builderState.customNameTouched) {
+      builderNameInput.value = ''
+    }
+    renderBuilderUI()
+  })
+
+  builderTestBtn.addEventListener('click', () => {
+    journeys.interaction('builder_test')
+    audio.unlock()
+    startPitchShootout('shootout_test')
+  })
+
+  builderPostBtn.addEventListener('click', ev => {
+    void handlePublishShootoutClick(ev)
+  })
+
+  reviveAcceptBtn.addEventListener('click', () => {
+    journeys.interaction('revive_used')
+    void handleAcceptRevive()
+  })
+  reviveDeclineBtn.addEventListener('click', () => {
+    handleDeclineRevive()
   })
 
   goPlayAgainBtn.addEventListener('click', () => {
     audio.unlock()
-    startPitchShootout()
+    startPitchShootout(activeRunMode)
   })
 
-  goViewStandingsBtn.addEventListener('click', () => {
+  goBackBuilderBtn.addEventListener('click', () => {
     clearPendingGoalHud()
+    clearHudRankUp()
+    clearRevivePrompt()
+    goStreakRowEl.classList.add('hidden')
+    goChallengePillEl.classList.add('hidden')
+    goSubscribeBtn.classList.add('hidden')
     engine?.stop()
-    showScreen('menu')
-    setMenuTab('standings')
-    renderMenu()
+    renderBuilderUI()
+    showScreen('builder')
+  })
+
+  // "Go to menu": back to the game menu.
+  goViewStandingsBtn.addEventListener('click', ev => {
+    const goToMenu = (): void => {
+      clearPendingGoalHud()
+      clearHudRankUp()
+      clearRevivePrompt()
+      goStreakRowEl.classList.add('hidden')
+      goChallengePillEl.classList.add('hidden')
+      goSubscribeBtn.classList.add('hidden')
+      engine?.stop()
+      showScreen('menu')
+      setMenuTab('play')
+      renderMenu()
+    }
+    const eligible = tomorrow.isEligible(runsThisSession, false)
+    // The card replaces the Game Over screen, so close it first.
+    if (eligible) gameoverOverlay.classList.add('hidden')
+    tomorrow.maybeShowThen(eligible, ev, goToMenu)
   })
 
   goShareBtn.addEventListener('click', () => {
@@ -582,6 +1436,7 @@ async function init(): Promise<void> {
   })
   shareNoteInput.addEventListener('input', refreshSharePreview)
   shareConfirmBtn.addEventListener('click', ev => {
+    journeys.interaction('share_result')
     void handleShareConfirmClick(ev)
   })
   window.addEventListener('keydown', ev => {
@@ -605,18 +1460,17 @@ async function init(): Promise<void> {
   window.addEventListener('pointerdown', startCrowdOnGesture, true)
   window.addEventListener('keydown', startCrowdOnGesture, true)
 
-  if (audio.consumePendingOpeningFlag() && !audio.isMuted()) {
-    audio.unlock()
-    void audio.playOpeningScreen(true, true)
-  } else {
-    audio.enableConstantCrowd()
-  }
+  // The menu and the game never play the splash music, however the player got here
+  // (a quick tap on the splash, "Open thread", a reload). They use the in-game crowd.
+  audio.consumePendingOpeningFlag()
+  consumeSkipOpening()
+  audio.stopOpeningScreen()
+  audio.enableConstantCrowd()
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       if (hiddenStartedMs === 0) hiddenStartedMs = performance.now()
-      audio.stopOpeningScreen()
-      audio.stopAmbientCrowd()
+      audio.pauseForHidden()
       engine?.setPaused(true)
       stopMenuHeaderLoop()
       stopLeagueCountdownTimer()
@@ -629,7 +1483,7 @@ async function init(): Promise<void> {
     audio.syncMutedFromStorage()
     updatePlayMuteIcon()
     if (!audio.isMuted()) {
-      audio.unlock()
+      audio.resumeAfterVisible()
     }
     engine?.setPaused(false)
     if (currentScreen === 'menu') {
@@ -644,13 +1498,18 @@ async function init(): Promise<void> {
     updatePlayMuteIcon()
   })
 
+  // The page is going away for good: end an open journey (best effort, never twice).
+  window.addEventListener('pagehide', () => journeys.leave())
   window.addEventListener('beforeunload', () => {
     stopMenuHeaderLoop()
     stopLeagueCountdownTimer()
+    stopRealtimeSubscription()
     engine?.stop()
     audio.stopOpeningScreen()
     audio.stopAmbientCrowd()
     clearPendingGoalHud()
+    clearHudRankUp()
+    clearRevivePrompt()
     if (stadiumBgRafId !== null) {
       cancelAnimationFrame(stadiumBgRafId)
       stadiumBgRafId = null
@@ -670,6 +1529,173 @@ async function init(): Promise<void> {
   })
 
   await loadInitialData()
+  startRealtimeSubscription()
+}
+
+function recordSyncedSnapshot(updatedAtMs: number, eventId?: string): void {
+  if (updatedAtMs > lastSyncedAtMs) {
+    lastSyncedAtMs = updatedAtMs
+  }
+  if (eventId) {
+    seenRealtimeEventIds.add(eventId)
+    if (seenRealtimeEventIds.size > 64) {
+      const oldest = seenRealtimeEventIds.values().next().value
+      if (oldest !== undefined) seenRealtimeEventIds.delete(oldest)
+    }
+  }
+}
+
+function startRealtimeSubscription(): void {
+  const postId = context?.postId
+  if (postId && realtimeChannel === null) {
+    const channel = getPostRealtimeChannel(postId)
+    try {
+      connectRealtime<LiveScoreRealtimeMsg>({
+        channel,
+        onMessage: handleRealtimeScoreMessage,
+      })
+      realtimeChannel = channel
+    } catch {
+      // Realtime channel may be unavailable in offline local preview or restricted webviews.
+    }
+  }
+  if (!globalRealtimeConnected) {
+    try {
+      connectRealtime<LiveScoreRealtimeMsg>({
+        channel: GLOBAL_REALTIME_CHANNEL,
+        onMessage: handleRealtimeScoreMessage,
+      })
+      globalRealtimeConnected = true
+    } catch {
+      // Non-blocking if global channel is unavailable.
+    }
+  }
+}
+
+function stopRealtimeSubscription(): void {
+  if (realtimeChannel) {
+    try {
+      disconnectRealtime(realtimeChannel)
+    } catch {
+      // Ignore teardown errors on unload.
+    }
+    realtimeChannel = null
+  }
+  if (globalRealtimeConnected) {
+    try {
+      disconnectRealtime(GLOBAL_REALTIME_CHANNEL)
+    } catch {
+      // Ignore teardown errors on unload.
+    }
+    globalRealtimeConnected = false
+  }
+}
+
+function handleRealtimeScoreMessage(msg: LiveScoreRealtimeMsg): void {
+  if (!initLoaded || !msg) return
+  if (!msg.eventId || seenRealtimeEventIds.has(msg.eventId)) return
+  seenRealtimeEventIds.add(msg.eventId)
+  if (seenRealtimeEventIds.size > 64) {
+    const oldest = seenRealtimeEventIds.values().next().value
+    if (oldest !== undefined) seenRealtimeEventIds.delete(oldest)
+  }
+
+  if (msg.type === 'market_update') {
+    market.applyLive(msg.update)
+    liveMatches.applyMarket(msg.update)
+    return
+  }
+
+  if (msg.type === 'league_sync') {
+    if (currentScreen === 'menu') {
+      void refreshLeaderboardInBackground()
+    }
+    return
+  }
+
+  // Feeds "Also live today". Only stores the score; painting is batched there.
+  if (msg.type === 'score_update' && msg.match) {
+    liveMatches.applyLive(msg.match)
+  }
+
+  // A per-goal update (no standings attached) during a run played here. Our own goal is
+  // already counted by the HUD, so it is skipped. A teammate's goal is shown live.
+  if (
+    msg.type === 'score_update' &&
+    msg.teams.length === 0 &&
+    currentScreen === 'play' &&
+    (activeRunMode === 'classic' ||
+      activeRunMode === 'league' ||
+      activeRunMode === 'challenge')
+  ) {
+    const mine =
+      activeRunToken !== null && msg.runTag === runTag(activeRunToken)
+    if (!mine && msg.teamId === activeYourTeam.id) {
+      const total =
+        activeRunMode === 'league' ? (msg.teamDayGoals ?? 0) : msg.teamTotal
+      runForeignTeamTotal = Math.max(runForeignTeamTotal ?? 0, total)
+      updateBottomHud(false)
+    }
+    return
+  }
+
+  if (msg.updatedAtMs < lastSyncedAtMs) return
+  lastSyncedAtMs = msg.updatedAtMs
+
+  const merged = mergeRealtimeScoreUpdate(teams, leagueSnapshot, msg)
+  teams = merged.teams
+  leagueSnapshot = merged.league
+  if (merged.league !== null) {
+    leagueSnapshotAtMs = Date.now()
+  }
+
+  if (
+    msg.type === 'score_update' &&
+    (!msg.postId || msg.postId === context?.postId)
+  ) {
+    if (msg.players) players = msg.players
+    if (msg.totalGoalsPlayers) totalGoalsPlayers = msg.totalGoalsPlayers
+    if (msg.dailyPlayers) dailyPlayers = msg.dailyPlayers
+  }
+
+  const isGameOver = !gameoverOverlay.classList.contains('hidden')
+  if (currentScreen === 'play') {
+    if (isGameOver && isSubmittingScore) {
+      return
+    }
+    syncActiveMatchPair()
+    // A teammate finished a run: the refreshed team total also feeds the live HUD.
+    if (
+      activeRunMode === 'classic' ||
+      activeRunMode === 'league' ||
+      activeRunMode === 'challenge'
+    ) {
+      runForeignTeamTotal = Math.max(
+        runForeignTeamTotal ?? 0,
+        activeYourTeam.goals,
+      )
+    }
+    if (pendingRealtimeHudId === null) {
+      pendingRealtimeHudId = window.setTimeout(() => {
+        pendingRealtimeHudId = null
+        if (currentScreen !== 'play') return
+        const onGameOver = !gameoverOverlay.classList.contains('hidden')
+        updateBottomHud(onGameOver)
+        if (onGameOver) {
+          updateGameOverLeagueLine(0, 0)
+        }
+        renderSidePanels()
+      }, 0)
+    }
+    return
+  }
+
+  syncActiveMatchPair()
+  if (currentScreen === 'menu') {
+    renderMenu()
+  } else {
+    renderSidePanels()
+  }
 }
 
 async function loadInitialData(): Promise<void> {
@@ -680,6 +1706,7 @@ async function loadInitialData(): Promise<void> {
   try {
     const data: GameInitRsp = await fetchInit()
     initLoaded = true
+    userAvatarUrl = data.avatarUrl ?? null
     teams = data.teams
     players = data.players
     totalGoalsPlayers = data.totalGoalsPlayers
@@ -697,13 +1724,44 @@ async function loadInitialData(): Promise<void> {
     postTitle = data.postTitle || 'Pawnalty'
     hostSubredditName = data.subredditName ?? hostSubredditName
     hasSubscribedSubreddit = Boolean(data.subscribedSubreddit)
+    if (
+      data.playInfoDismissed ||
+      userDismissedPlayInfo ||
+      readPlayInfoDismissed()
+    ) {
+      hidePlayInfoBanner()
+      markPlayInfoDismissed()
+      if (
+        userDismissedPlayInfo &&
+        !data.playInfoDismissed &&
+        username !== null
+      ) {
+        void fetchDismissPlayInfo().catch(() => {})
+      }
+    }
     syncLeagueSnapshot(data.league)
+    streakSummary = data.streak ?? null
+    challengeSummary = data.challenge ?? null
+    creatorShootoutStats = data.creatorStats ?? null
+    activeShootoutPost = data.shootoutPost ?? null
+    ownShootoutPost = activeShootoutPost
+    recordSyncedSnapshot(data.updatedAtMs)
+    checkTeamRewards()
 
     syncActiveMatchPair()
     renderMenu()
+    // The menu (or shootout screen) is now interactive.
+    journeys.appReady()
+    void tomorrow.load()
+    market.setTeamSlug(pickedTeam?.slug ?? null)
+    void market.refreshMine().then(renderFpChip)
+    void loadPredictionEntry()
 
-    // Logged-in user with no saved team must pick one before play starts.
-    if (username !== null && pickedTeam === null) {
+    if (activeShootoutPost) {
+      renderShootoutLandingView()
+      showScreen('shootout')
+    } else if (username !== null && pickedTeam === null) {
+      // Logged-in user with no saved team must pick one before play starts.
       openTeamPicker({required: true, returnTo: 'menu'})
     }
   } catch (err) {
@@ -737,6 +1795,39 @@ function getLeagueElapsedSec(): number {
   return Math.max(0, Math.floor((Date.now() - leagueSnapshotAtMs) / 1000))
 }
 
+const STREAK_FX_DAYS: readonly number[] = [7, 14, 30]
+const FX_SEEN_PREFIX = 'pawnalty-fx-seen:'
+
+/** Plays star and ring moments when the picked team gained them since last seen. */
+function checkTeamRewards(): void {
+  if (!pickedTeam) return
+  const team = teams.find(t => t.id === pickedTeam?.slug)
+  if (!team) return
+  const stars = team.stars ?? 0
+  const tier = getMilestoneRing(team.lifetimeGoals ?? 0)
+  const key = `${FX_SEEN_PREFIX}${pickedTeam.slug}`
+  let seen: string | null = null
+  try {
+    seen = window.localStorage.getItem(key)
+    window.localStorage.setItem(key, `${stars}|${tier.tier}`)
+  } catch {
+    return
+  }
+  // First sight only records the baseline.
+  if (seen === null) return
+  const [seenStars = '0', seenTier = 'none'] = seen.split('|')
+  if (stars > Number(seenStars)) {
+    rewardFx.play({
+      kind: 'star',
+      value: stars,
+      label: `${team.name} won a star`,
+    })
+  }
+  if (tier.tier !== seenTier && tier.tier !== 'none') {
+    rewardFx.play({kind: 'ring', label: 'Ring upgraded'})
+  }
+}
+
 function syncLeagueSnapshot(next: LeagueSnapshot | undefined): void {
   if (!next) return
   leagueSnapshot = next
@@ -756,10 +1847,11 @@ function startLeagueCountdownTimer(): void {
     if (currentScreen !== 'menu' || document.hidden || !initLoaded) return
     renderPlayModeCard()
     renderSidePanels()
+    tomorrow.updateChip()
   }, 60_000)
 }
 
-function setPlayMode(mode: PlayMode): void {
+function setPlayMode(mode: 'classic' | 'league'): void {
   selectedPlayMode = mode
   const isClassic = mode === 'classic'
   modeClassicBtn.classList.toggle('is-active', isClassic)
@@ -783,11 +1875,29 @@ function setStandingsView(view: 'overall' | 'league' | 'hof'): void {
   standingsOverallView.classList.toggle('hidden', !isOverall)
   leaguePanelView.classList.toggle('hidden', !isLeague)
   hofPanelView.classList.toggle('hidden', !isHof)
+  leaguePredictorsEl.classList.toggle('hidden', !isLeague)
+  if (isLeague) loadTopPredictors()
   renderMenu()
+}
+
+const leaguePredictorsEl = byId('league-predictors')
+
+/** Weekly Top Predictors under the league table (FP won this season). */
+function loadTopPredictors(): void {
+  if (!FEATURES.market) return
+  void fetchMarketTop()
+    .then(rsp => renderTopPredictors(leaguePredictorsEl, rsp.season, rsp.top))
+    .catch(() => {})
 }
 
 function renderPlayModeCard(): void {
   const yourTeam = getYourTeamStanding()
+  // Daily twist and Create Shootout belong to Classic only.
+  playExtrasEl.classList.toggle('hidden', selectedPlayMode === 'league')
+  // "Also live today" belongs to League only, and the Tomorrow chip is Classic only.
+  alsoLiveEl.classList.toggle('hidden', selectedPlayMode !== 'league')
+  tomorrow.setChipMode(selectedPlayMode)
+  syncLiveMatchesActive()
   if (selectedPlayMode === 'league') {
     renderLeagueMatchCard(
       matchCardsList,
@@ -805,6 +1915,29 @@ function renderPlayModeCard(): void {
     username !== null,
     handleMenuPlayClick,
   )
+  syncMatchCardStreak()
+}
+
+/** Puts the streak pill next to the team name on the match card under "Play a match". */
+function syncMatchCardStreak(): void {
+  const title = matchCardsList.querySelector<HTMLElement>(
+    '.play-solo-title, .league-match-title',
+  )
+  if (!title) return
+  let row = title.parentElement
+  if (!row?.classList.contains('match-title-row')) {
+    row = document.createElement('div')
+    row.className = 'match-title-row'
+    title.replaceWith(row)
+    row.append(title)
+  }
+  let pill = row.querySelector<HTMLElement>('.match-streak-pill')
+  if (!pill) {
+    pill = document.createElement('span')
+    pill.className = 'streak-pill match-streak-pill hidden'
+    row.append(pill)
+  }
+  renderStreakBadgeEl(pill, initLoaded ? streakSummary : null)
 }
 
 function syncActiveMatchPair(): void {
@@ -828,19 +1961,29 @@ function syncActiveMatchPair(): void {
 }
 
 function setupStaticIcons(): void {
+  menuSettingsBtn.innerHTML = `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><title>Settings</title><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.01A1.7 1.7 0 0 0 10.2 3.1V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.56 1.03Z"/></svg>`
   menuCloseBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round"><title>Close</title><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`
   playExitBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1a2a6b" stroke-width="3" stroke-linecap="round"><title>Exit</title><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`
   goShareBtn.innerHTML = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2a3fbf" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><title>Share score</title><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>`
   updatePlayMuteIcon()
 }
 
+function renderMuteSvg(strokeColor: string, muted: boolean): string {
+  return muted
+    ? `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="${strokeColor}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><title>Unmute</title><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="${strokeColor}"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>`
+    : `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="${strokeColor}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><title>Mute</title><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="${strokeColor}"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`
+}
+
 function updatePlayMuteIcon(): void {
   const muted = audio.isMuted()
+  const label = muted ? 'Unmute sound' : 'Mute sound'
   playMuteBtn.setAttribute('aria-pressed', String(muted))
-  playMuteBtn.setAttribute('aria-label', muted ? 'Unmute sound' : 'Mute sound')
-  playMuteBtn.innerHTML = muted
-    ? `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#1a2a6b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><title>Unmute</title><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="#1a2a6b"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>`
-    : `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#1a2a6b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><title>Mute</title><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="#1a2a6b"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`
+  playMuteBtn.setAttribute('aria-label', label)
+  playMuteBtn.innerHTML = renderMuteSvg('#1a2a6b', muted)
+
+  menuMuteBtn.setAttribute('aria-pressed', String(muted))
+  menuMuteBtn.setAttribute('aria-label', label)
+  menuMuteBtn.innerHTML = renderMuteSvg('#ffffff', muted)
 }
 
 function showScreen(screen: AppScreen): void {
@@ -848,6 +1991,8 @@ function showScreen(screen: AppScreen): void {
   screenMenu.classList.toggle('hidden', screen !== 'menu')
   screenPicker.classList.toggle('hidden', screen !== 'picker')
   screenPlay.classList.toggle('hidden', screen !== 'play')
+  screenShootout.classList.toggle('hidden', screen !== 'shootout')
+  screenBuilder.classList.toggle('hidden', screen !== 'builder')
 
   if (screen === 'menu') {
     startMenuHeaderLoop()
@@ -860,6 +2005,9 @@ function showScreen(screen: AppScreen): void {
     stopMenuHeaderLoop()
     stopLeagueCountdownTimer()
   }
+  syncLiveMatchesActive()
+  if (screen === 'play') showFirstShotHint()
+  else hideFirstShotHint(false)
 }
 
 function setResultsMode(mode: 'total' | 'max'): void {
@@ -877,13 +2025,223 @@ function setMenuTab(tab: MenuTab): void {
   tabResultsBtn.classList.toggle('is-active', tab === 'results')
   tabPlayBtn.classList.toggle('is-active', tab === 'play')
   tabStandingsBtn.classList.toggle('is-active', tab === 'standings')
+  tabBrowseBtn.classList.toggle('is-active', tab === 'browse')
 
   panelResults.classList.toggle('hidden', tab !== 'results')
   panelPlay.classList.toggle('hidden', tab !== 'play')
   panelStandings.classList.toggle('hidden', tab !== 'standings')
+  panelBrowse.classList.toggle('hidden', tab !== 'browse')
+  syncLiveMatchesActive()
 
+  if (tab === 'browse') {
+    void loadBrowseShootouts(selectedBrowseSort, browsePage)
+    prefetchBrowseSorts()
+    return
+  }
   if (initLoaded) {
     void refreshLeaderboardInBackground()
+  }
+}
+
+function setBrowseSort(sort: ShootoutBrowseSort): void {
+  selectedBrowseSort = sort
+  browseSortHotBtn.classList.toggle('is-active', sort === 'hot')
+  browseSortNewBtn.classList.toggle('is-active', sort === 'new')
+  browseSortBrutalBtn.classList.toggle('is-active', sort === 'brutal')
+  browseSortHotBtn.setAttribute('aria-pressed', `${sort === 'hot'}`)
+  browseSortNewBtn.setAttribute('aria-pressed', `${sort === 'new'}`)
+  browseSortBrutalBtn.setAttribute('aria-pressed', `${sort === 'brutal'}`)
+  void loadBrowseShootouts(sort, 1)
+}
+
+const SKIP_OPENING_STORAGE_KEY = 'pawnalty-skip-opening-until'
+
+/** True when the player just opened another post from inside the game. */
+function consumeSkipOpening(): boolean {
+  try {
+    const until = Number(localStorage.getItem(SKIP_OPENING_STORAGE_KEY) ?? 0)
+    localStorage.removeItem(SKIP_OPENING_STORAGE_KEY)
+    return Number.isFinite(until) && until > Date.now()
+  } catch {
+    return false
+  }
+}
+
+function openShootoutPostThread(url: string, title: string): void {
+  // Arriving by "Open thread" is not arriving from the splash: no opening music there.
+  audio.stopOpeningScreen()
+  audio.setPendingOpeningFlag(false)
+  try {
+    localStorage.setItem(SKIP_OPENING_STORAGE_KEY, `${Date.now() + 20_000}`)
+  } catch {
+    // Storage can be blocked in embedded webviews.
+  }
+  if (typeof (globalThis as {devvit?: unknown}).devvit === 'undefined') {
+    window.location.assign(url)
+    return
+  }
+  try {
+    navigateTo(url)
+  } catch {
+    safeShowToast(`Open ${title}`)
+  }
+}
+
+/** The shootout tied to the post that is open, restored when leaving a Browse shootout. */
+let ownShootoutPost: ShootoutSummary | null = null
+/** True while a Browse shootout is played in place inside this post. */
+let shootoutFromBrowse = false
+let browseScrollTopBeforeOpen = 0
+let browseOpenSeq = 0
+
+function syncShootoutBackButton(): void {
+  shootoutHomeBtn.textContent = shootoutFromBrowse ? '‹ Browse' : 'All modes ›'
+  shootoutThreadBtn.classList.toggle('hidden', !shootoutFromBrowse)
+}
+
+/** Plays a Browse shootout in place: same challenge screen and leaderboard, no new post. */
+function openBrowseShootoutItem(item: ShootoutBrowseItem): void {
+  if (item.postId === context?.postId) {
+    // Already inside this shootout's own post.
+    if (ownShootoutPost) {
+      activeShootoutPost = ownShootoutPost
+      shootoutFromBrowse = false
+      renderShootoutLandingView()
+      syncShootoutBackButton()
+      showScreen('shootout')
+      return
+    }
+  }
+  const seq = ++browseOpenSeq
+  browseScrollTopBeforeOpen = menuBodyEl.scrollTop
+  void fetchShootoutSummary(item.id)
+    .then(summary => {
+      if (seq !== browseOpenSeq) return
+      activeShootoutPost = summary
+      shootoutFromBrowse = true
+      renderShootoutLandingView()
+      syncShootoutBackButton()
+      showScreen('shootout')
+    })
+    .catch(() => {
+      if (seq !== browseOpenSeq) return
+      // Could not load it in place: fall back to opening its post.
+      openShootoutPostThread(item.postUrl, item.title)
+    })
+}
+
+/** Back from an in-place Browse shootout to Browse, keeping the scroll position. */
+function leaveBrowseShootout(): void {
+  shootoutFromBrowse = false
+  activeShootoutPost = ownShootoutPost
+  syncShootoutBackButton()
+  showScreen('menu')
+  setMenuTab('browse')
+  renderMenu()
+  const restore = () => {
+    menuBodyEl.scrollTop = browseScrollTopBeforeOpen
+  }
+  restore()
+  window.setTimeout(restore, 60)
+}
+
+function renderBrowseSection(emptyMsg: string): void {
+  renderBrowseList(
+    browseListEl,
+    browseItems,
+    emptyMsg,
+    openBrowseShootoutItem,
+    (item, action) => {
+      if (action === 'delete') {
+        openDeleteConfirm(item.id)
+        return
+      }
+      // Editing needs the full ruleset, so load it first.
+      void fetchShootoutSummary(item.id)
+        .then(summary => {
+          activeShootoutPost = summary
+          shootoutFromBrowse = summary.postId !== context?.postId
+          browseScrollTopBeforeOpen = menuBodyEl.scrollTop
+          startEditShootout(summary)
+        })
+        .catch(() => safeShowToast('Could not open this shootout.'))
+    },
+  )
+  browsePrevBtn.disabled = browsePage <= 1
+  browseNextBtn.disabled = !browseHasMore
+  browsePageLabelEl.textContent = `Page ${browsePage}`
+  // Paging controls appear only when there is more than one page to move through.
+  browsePagerEl.classList.toggle('hidden', browsePage === 1 && !browseHasMore)
+}
+
+type BrowseCacheEntry = {rsp: ShootoutBrowseRsp; atMs: number}
+const browseCache = new Map<string, BrowseCacheEntry>()
+const BROWSE_FRESH_MS = 15_000
+
+function browseEmptyMessage(sort: ShootoutBrowseSort): string {
+  return sort === 'hot'
+    ? 'No custom Shootouts played today yet — create or play one!'
+    : sort === 'brutal'
+      ? 'No Brutal Shootouts (<10% clear rate after 10+ tries) yet.'
+      : 'No custom Shootouts published yet — tap + Create Shootout!'
+}
+
+function applyBrowseResponse(
+  sort: ShootoutBrowseSort,
+  page: number,
+  rsp: ShootoutBrowseRsp,
+): void {
+  selectedBrowseSort = rsp.sort
+  browsePage = rsp.page
+  browseHasMore = rsp.hasMore
+  browseItems = rsp.items
+  browseLoadedKey = `${sort}:${page}`
+  renderBrowseSection(browseEmptyMessage(sort))
+}
+
+/** Warms the cache for every sort so switching tabs is instant. */
+function prefetchBrowseSorts(): void {
+  for (const sort of ['hot', 'new', 'brutal'] as const) {
+    if (sort === selectedBrowseSort) continue
+    const key = `${sort}:1`
+    const hit = browseCache.get(key)
+    if (hit && Date.now() - hit.atMs < BROWSE_FRESH_MS) continue
+    void fetchBrowseShootouts(sort, 1)
+      .then(rsp => {
+        browseCache.set(key, {rsp, atMs: Date.now()})
+      })
+      .catch(() => {})
+  }
+}
+
+async function loadBrowseShootouts(
+  sort: ShootoutBrowseSort,
+  page: number,
+): Promise<void> {
+  const reqId = ++browseReqSeq
+  const nextKey = `${sort}:${page}`
+  const cached = browseCache.get(nextKey)
+  if (cached) {
+    // Show what we have right away, then refresh quietly if it is getting old.
+    applyBrowseResponse(sort, page, cached.rsp)
+    if (Date.now() - cached.atMs < BROWSE_FRESH_MS) return
+  } else if (browseLoadedKey !== nextKey) {
+    renderRowsSkeleton(browseListEl, 4)
+    browsePagerEl.classList.add('hidden')
+  }
+  try {
+    const rsp = await fetchBrowseShootouts(sort, page)
+    browseCache.set(nextKey, {rsp, atMs: Date.now()})
+    if (reqId !== browseReqSeq) return
+    applyBrowseResponse(sort, page, rsp)
+  } catch (err) {
+    if (cached) return
+    if (reqId !== browseReqSeq) return
+    browseItems = []
+    browseHasMore = false
+    const msg =
+      err instanceof Error ? err.message : 'Unable to load Shootouts right now.'
+    renderBrowseSection(msg)
   }
 }
 
@@ -907,6 +2265,9 @@ async function refreshLeaderboardInBackground(): Promise<void> {
     userDailyBest = rsp.user.dailyBest
     userDailyRank = rsp.user.dailyRank
     syncLeagueSnapshot(rsp.league)
+    if (rsp.streak) streakSummary = rsp.streak
+    if (rsp.challenge) challengeSummary = rsp.challenge
+    recordSyncedSnapshot(rsp.updatedAtMs)
 
     syncActiveMatchPair()
     renderMenu()
@@ -917,7 +2278,48 @@ async function refreshLeaderboardInBackground(): Promise<void> {
 
 function handleMenuPlayClick(): void {
   audio.unlock()
-  startPitchShootout()
+  startPitchShootout(selectedPlayMode)
+}
+
+function handleMenuChallengeClick(): void {
+  audio.unlock()
+  startPitchShootout('challenge')
+}
+
+function enrichBadgeWithTeamMeta<
+  T extends Pick<PickedTeam, 'name' | 'color' | 'accent' | 'crestStyle'> & {
+    iconUrl?: string | null
+  },
+>(team: T, slug: string): T & {stars?: number; lifetimeGoals?: number} {
+  const standing = teams.find(t => t.id === slug)
+  if (!standing) return team
+  return {
+    ...team,
+    ...(standing.stars !== undefined ? {stars: standing.stars} : {}),
+    ...(standing.lifetimeGoals !== undefined
+      ? {lifetimeGoals: standing.lifetimeGoals}
+      : {}),
+  }
+}
+
+function renderStreakBadgeEl(
+  el: HTMLElement,
+  summary: StreakSummary | null,
+): void {
+  if (!summary || username === null) {
+    el.classList.add('hidden')
+    el.textContent = ''
+    return
+  }
+  const hasFreeze = summary.freezeJustUsed || summary.freezeProtected
+  el.textContent = `🔥 ${summary.count}${hasFreeze ? ' ❄️' : ''}`
+  el.classList.toggle('is-frozen', hasFreeze)
+  el.title = hasFreeze
+    ? 'Weekly freeze active — missed day protected!'
+    : summary.revives > 0
+      ? `${summary.revives} revive${summary.revives === 1 ? '' : 's'} ready`
+      : 'Consecutive UTC days played'
+  el.classList.remove('hidden')
 }
 
 function renderMenu(): void {
@@ -942,17 +2344,24 @@ function renderMenu(): void {
   const totalText = formatFullGoals(userTotalGoals)
   if (lastMenuTotalText !== totalText) {
     lastMenuTotalText = totalText
-    menuResTotalEl.textContent = totalText
+    showNumber(menuResTotalEl, 'menu|total', userTotalGoals, formatFullGoals)
   }
   const bestText = `${personalBest}`
   if (lastMenuBestText !== bestText) {
     lastMenuBestText = bestText
-    menuResBestEl.textContent = bestText
+    showNumber(menuResBestEl, 'menu|best', personalBest)
   }
 
   syncActiveMatchPair()
   renderMenuTeamCard()
+  renderCreatorStatsStrip(menuCreatorStatsEl, creatorShootoutStats)
   renderPlayModeCard()
+  renderChallengeCard(
+    challengeCardSlotEl,
+    challengeSummary,
+    username !== null,
+    handleMenuChallengeClick,
+  )
   renderStandingsRows(standingsRowsEl, teams, pickedTeam?.slug ?? null)
   if (selectedStandingsView === 'league') {
     renderLeagueTableView(
@@ -968,6 +2377,7 @@ function renderMenu(): void {
     currentUserRank: userTotalGoalsRank,
     currentUserBest: userTotalGoals,
     currentUserTeamId: pickedTeam?.slug ?? null,
+    teamMvpUsername: leagueSnapshot?.honours?.teamMvpUsername ?? null,
     emptyMessage: 'No goals scored yet — tap Play to kick off!',
   })
   renderPersonalLeaderboard(resultsMaxListEl, players, teams, {
@@ -975,9 +2385,46 @@ function renderMenu(): void {
     currentUserRank: userRank,
     currentUserBest: personalBest,
     currentUserTeamId: pickedTeam?.slug ?? null,
+    teamMvpUsername: leagueSnapshot?.honours?.teamMvpUsername ?? null,
     emptyMessage: 'No streaks posted yet — tap Play to kick off!',
   })
   renderSidePanels()
+  tomorrow.updateChip()
+  market.setTeamSlug(pickedTeam?.slug ?? null)
+  if (selectedStandingsView === 'league') loadTopPredictors()
+  renderFpChip()
+}
+
+/** Header FP chip: shows the balance, or the guest invite. */
+function renderFpChip(): void {
+  if (!FEATURES.market || !initLoaded) {
+    menuFpChip.classList.add('hidden')
+    return
+  }
+  menuFpChip.classList.remove('hidden')
+  menuFpChip.classList.toggle('is-guest', username === null)
+  if (username === null) {
+    menuFpChip.textContent = 'FP — Log in to earn'
+    return
+  }
+  const balance = market.getBalance()
+  menuFpChip.textContent =
+    balance === null ? 'FP — Play to earn' : `FP ${balance}`
+}
+
+/** Guests get one real match to open the prediction sheet read-only. */
+async function loadPredictionEntry(): Promise<void> {
+  if (!FEATURES.market || username !== null) return
+  try {
+    const rsp = await fetchMatchesToday(0, 6)
+    const row = rsp.rows.find(r => r.teamB !== null) ?? null
+    market.setEntryMatch(
+      row?.id ?? null,
+      row?.teamB ? `${row.teamA.name} vs ${row.teamB.name}` : '',
+    )
+  } catch {
+    market.setEntryMatch(null, '')
+  }
 }
 
 function renderSidePanels(): void {
@@ -1006,6 +2453,7 @@ function renderSidePanels(): void {
     currentUserRank: userDailyRank,
     currentUserBest: userDailyBest,
     currentUserTeamId: pickedTeam?.slug ?? null,
+    teamMvpUsername: leagueSnapshot?.honours?.teamMvpUsername ?? null,
     emptyMessage: 'No runs recorded today yet — kick off!',
   })
 }
@@ -1023,12 +2471,15 @@ function renderSidePanelsError(): void {
 }
 
 function renderMenuTeamCard(): void {
+  const enriched = pickedTeam
+    ? enrichBadgeWithTeamMeta(pickedTeam, pickedTeam.slug)
+    : null
   const key = !initLoaded
     ? 'loading'
     : username === null
       ? 'guest'
-      : pickedTeam
-        ? `picked|${pickedTeam.slug}|${pickedTeam.name}|${pickedTeam.color}|${pickedTeam.accent}|${pickedTeam.crestStyle}|${pickedTeam.iconUrl ?? ''}`
+      : enriched
+        ? `picked|${enriched.slug}|${enriched.name}|${enriched.color}|${enriched.accent}|${enriched.crestStyle}|${enriched.iconUrl ?? ''}|${enriched.stars ?? 0}|${enriched.lifetimeGoals ?? 0}`
         : 'none'
   if (lastMenuTeamCardKey === key) return
   lastMenuTeamCardKey = key
@@ -1058,10 +2509,10 @@ function renderMenuTeamCard(): void {
     return
   }
 
-  if (pickedTeam) {
-    menuTeamBadge.replaceChildren(createTeamBadgeElement(pickedTeam, 30))
+  if (enriched) {
+    menuTeamBadge.replaceChildren(createTeamBadgeElement(enriched, 30))
     menuTeamLabel.textContent = 'Playing for'
-    menuTeamName.textContent = pickedTeam.name
+    menuTeamName.textContent = enriched.name
     menuChangeTeamBtn.classList.remove('hidden')
     return
   }
@@ -1364,7 +2815,6 @@ async function handleConfirmPickedTeam(): Promise<void> {
     })
 
     if (pickerReturnScreen === 'play') {
-      updateGameOverTeamPill()
       showScreen('play')
     } else {
       showScreen('menu')
@@ -1397,13 +2847,405 @@ async function handleConfirmPickedTeam(): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
+// Shootout Landing & Custom Builder
+// ---------------------------------------------------------------------------
+function renderShootoutLandingView(): void {
+  if (!activeShootoutPost) return
+  renderShootoutLanding(
+    activeShootoutPost,
+    {
+      titleEl: shootoutTitleEl,
+      creatorEl: shootoutCreatorEl,
+      diffBadgeEl: shootoutDiffBadgeEl,
+      remixMetaEl: shootoutRemixMetaEl,
+      rulesLineEl: shootoutRulesLineEl,
+      shareCodeEl: shootoutShareCodeEl,
+      clearRateEl: shootoutClearRateEl,
+      creatorBestEl: shootoutCreatorBestEl,
+      yourBestEl: shootoutYourBestEl,
+      lbListEl: shootoutLbListEl,
+    },
+    username !== null,
+  )
+  syncShootoutManageUI(activeShootoutPost)
+}
+
+/** "⋯" menu, "Updated version available" banner and the deleted state of the shootout screen. */
+function syncShootoutManageUI(so: ShootoutSummary): void {
+  const deleted = so.deleted === true
+  shootoutMoreBtn.classList.toggle('hidden', !so.canManage || deleted)
+  if (deleted || !so.canManage) setShootoutMenuOpen(false)
+  shootoutHeroEl.classList.toggle('is-deleted', deleted)
+  screenShootout.classList.toggle('is-deleted', deleted)
+  shootoutDeletedMsgEl.classList.toggle('hidden', !deleted)
+  if (deleted) {
+    shootoutTitleEl.textContent = 'This shootout was deleted'
+    shootoutCreatorEl.textContent = ''
+  }
+  const updated = so.updatedVersion
+  shootoutUpdatedBannerEl.classList.toggle('hidden', !updated || deleted)
+}
+
+function setShootoutMenuOpen(open: boolean): void {
+  shootoutMoreMenu.classList.toggle('hidden', !open)
+  shootoutMoreBtn.setAttribute('aria-expanded', String(open))
+}
+
+// ---------------------------------------------------------------------------
+// Edit and delete your own shootout (creator and mods; the server checks again)
+// ---------------------------------------------------------------------------
+/** Set while the Builder is editing an existing shootout instead of creating one. */
+let editingShootoutId: string | null = null
+/** Hash of the rules being edited; unchanged rules can be saved without a new Test clear. */
+let editingOriginalHash: string | null = null
+let pendingDeleteId: string | null = null
+let isDeleting = false
+
+function openEditBuilderFor(so: ShootoutSummary): void {
+  editingShootoutId = so.id
+  editingOriginalHash = hashRuleset(so.ruleset)
+  builderState.ruleset = structuredClone(so.ruleset)
+  builderState.parentId = null
+  builderState.parentCreator = null
+  builderState.verifiedRulesHash = editingOriginalHash
+  builderState.customNameTouched = true
+  builderState.name = so.title
+  builderNameInput.value = so.title
+  builderCodeInput.value = ''
+  builderCodeErrEl.textContent = ''
+  builderCodeErrEl.classList.add('hidden')
+  renderBuilderUI()
+  showScreen('builder')
+}
+
+function startEditShootout(so: ShootoutSummary): void {
+  setShootoutMenuOpen(false)
+  openEditBuilderFor(so)
+}
+
+function openDeleteConfirm(shootoutId: string): void {
+  setShootoutMenuOpen(false)
+  pendingDeleteId = shootoutId
+  deleteModalErrorEl.classList.add('hidden')
+  deleteConfirmModal.classList.remove('hidden')
+}
+
+function closeDeleteConfirm(): void {
+  if (isDeleting) return
+  pendingDeleteId = null
+  deleteConfirmModal.classList.add('hidden')
+}
+
+async function confirmDeleteShootout(): Promise<void> {
+  if (!pendingDeleteId || isDeleting) return
+  const id = pendingDeleteId
+  isDeleting = true
+  deleteConfirmBtn.disabled = true
+  try {
+    await fetchDeleteShootout(id)
+    browseCache.clear()
+    pendingDeleteId = null
+    deleteConfirmModal.classList.add('hidden')
+    safeShowToast({text: 'Shootout deleted', appearance: 'success'})
+    if (activeShootoutPost && activeShootoutPost.id === id) {
+      // The post link now shows the deleted state; a Browse shootout returns to Browse.
+      if (shootoutFromBrowse) {
+        leaveBrowseShootout()
+      } else {
+        activeShootoutPost = {...activeShootoutPost, deleted: true}
+        ownShootoutPost = activeShootoutPost
+        renderShootoutLandingView()
+      }
+    }
+    if (!panelBrowse.classList.contains('hidden')) {
+      void loadBrowseShootouts(selectedBrowseSort, 1)
+    }
+  } catch (err) {
+    deleteModalErrorEl.textContent =
+      err instanceof Error ? err.message : 'Could not delete this shootout.'
+    deleteModalErrorEl.classList.remove('hidden')
+  } finally {
+    isDeleting = false
+    deleteConfirmBtn.disabled = false
+  }
+}
+
+/** Saves an edit: overwrites in place, or publishes v2 when others have played. */
+async function handleSaveShootoutEdit(): Promise<void> {
+  if (!editingShootoutId || builderState.isPosting) return
+  const resolved = resolveBuilderDisplayName(builderState)
+  if (resolved.error) {
+    renderBuilderValidationAndGate()
+    return
+  }
+  builderState.isPosting = true
+  renderBuilderValidationAndGate()
+  try {
+    const rsp = await fetchEditShootout({
+      shootoutId: editingShootoutId,
+      name: resolved.displayName,
+      ruleset: builderState.ruleset,
+    })
+    browseCache.clear()
+    editingShootoutId = null
+    editingOriginalHash = null
+    builderState.verifiedRulesHash = null
+    builderState.customNameTouched = false
+    builderState.name = ''
+    builderNameInput.value = ''
+    activeShootoutPost = rsp.shootout
+    shootoutFromBrowse = rsp.shootout.postId !== context?.postId
+    if (!shootoutFromBrowse) ownShootoutPost = rsp.shootout
+    renderShootoutLandingView()
+    syncShootoutBackButton()
+    showScreen('shootout')
+    safeShowToast({
+      text:
+        rsp.mode === 'new_version'
+          ? 'Posted as a new version'
+          : 'Shootout updated',
+      appearance: 'success',
+    })
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unable to save changes.'
+    builderNameErrEl.textContent = msg
+    builderNameErrEl.classList.remove('hidden')
+    safeShowToast(msg)
+  } finally {
+    builderState.isPosting = false
+    renderBuilderValidationAndGate()
+  }
+}
+
+function renderBuilderValidationAndGate(): void {
+  const resolved = resolveBuilderDisplayName(builderState)
+  if (builderState.parentId && builderState.parentCreator) {
+    builderRemixBannerEl.textContent = `Remixing u/${builderState.parentCreator}'s Shootout`
+    builderRemixBannerEl.classList.remove('hidden')
+  } else {
+    builderRemixBannerEl.textContent = ''
+    builderRemixBannerEl.classList.add('hidden')
+  }
+  builderSummaryLineEl.textContent = summarizeRuleset(builderState.ruleset)
+  builderCurrentCodeEl.textContent = `Share code: ${encodeRulesetCode(builderState.ruleset)}`
+  builderNameInput.placeholder = `Auto: ${resolved.displayName}`
+  builderNameErrEl.textContent = resolved.error ?? ''
+  builderNameErrEl.classList.toggle('hidden', !resolved.error)
+
+  const currentHash = hashRuleset(builderState.ruleset)
+  // Editing: the original rules can be saved as they are; changed rules need a Test clear.
+  const isVerified =
+    (builderState.verifiedRulesHash !== null &&
+      builderState.verifiedRulesHash === currentHash) ||
+    (editingShootoutId !== null && currentHash === editingOriginalHash)
+
+  if (editingShootoutId !== null) {
+    builderRemixBannerEl.textContent = 'Editing your Shootout'
+    builderRemixBannerEl.classList.remove('hidden')
+  }
+
+  if (username === null) {
+    builderClearGateEl.textContent = 'Log in to verify and post your Shootout.'
+    builderClearGateEl.classList.remove('is-unlocked')
+  } else if (isVerified) {
+    builderClearGateEl.textContent = 'Cleared ✓ — ready to post!'
+    builderClearGateEl.classList.add('is-unlocked')
+  } else {
+    builderClearGateEl.textContent = `Clear target (${builderState.ruleset.rules.target}) once in Test to unlock Post.`
+    builderClearGateEl.classList.remove('is-unlocked')
+  }
+
+  builderPostBtn.disabled =
+    builderState.isPosting ||
+    username === null ||
+    !isVerified ||
+    Boolean(resolved.error)
+  builderPostBtn.textContent = builderState.isPosting
+    ? editingShootoutId !== null
+      ? 'Saving...'
+      : 'Posting...'
+    : editingShootoutId !== null
+      ? 'Save changes'
+      : builderState.parentId
+        ? 'Post Remix'
+        : 'Post Shootout'
+}
+
+function renderBuilderUI(): void {
+  const tabs: Array<[BuilderGroup, HTMLButtonElement]> = [
+    ['keeper', builderTabKeeperBtn],
+    ['goal', builderTabGoalBtn],
+    ['ball', builderTabBallBtn],
+    ['rules', builderTabRulesBtn],
+  ]
+  for (const [group, btn] of tabs) {
+    const active = builderState.activeGroup === group
+    btn.classList.toggle('is-active', active)
+    btn.setAttribute('aria-selected', `${active}`)
+  }
+
+  renderBuilderKnobs(builderKnobsBodyEl, builderState, nextRuleset => {
+    const prevHash = hashRuleset(builderState.ruleset)
+    const nextHash = hashRuleset(nextRuleset)
+    builderState.ruleset = nextRuleset
+    if (prevHash !== nextHash) {
+      builderState.verifiedRulesHash = null
+    }
+    renderBuilderUI()
+  })
+  renderBuilderValidationAndGate()
+}
+
+function handleLoadBuilderCode(): void {
+  const raw = builderCodeInput.value.trim()
+  if (!raw) {
+    builderCodeErrEl.textContent = 'Paste a PWN-... share code to load.'
+    builderCodeErrEl.classList.remove('hidden')
+    return
+  }
+  const decoded = decodeRulesetCode(raw)
+  if (!decoded.ok) {
+    builderCodeErrEl.textContent = decoded.error
+    builderCodeErrEl.classList.remove('hidden')
+    return
+  }
+  builderCodeErrEl.textContent = ''
+  builderCodeErrEl.classList.add('hidden')
+  builderState.ruleset = decoded.ruleset
+  builderState.verifiedRulesHash = null
+  renderBuilderUI()
+  safeShowToast({text: 'Share code loaded!', appearance: 'success'})
+}
+
+function openBuilderScreen(): void {
+  editingShootoutId = null
+  editingOriginalHash = null
+  builderState.parentId = null
+  builderState.parentCreator = null
+  builderCodeErrEl.textContent = ''
+  builderCodeErrEl.classList.add('hidden')
+  if (builderState.name !== builderNameInput.value) {
+    builderNameInput.value = builderState.name
+  }
+  renderBuilderUI()
+  showScreen('builder')
+}
+
+function openRemixBuilderScreen(): void {
+  if (!activeShootoutPost) return
+  editingShootoutId = null
+  editingOriginalHash = null
+  builderState.ruleset = structuredClone(activeShootoutPost.ruleset)
+  builderState.parentId = activeShootoutPost.id
+  builderState.parentCreator = activeShootoutPost.creatorUsername
+  builderState.verifiedRulesHash = null
+  builderState.customNameTouched = false
+  builderState.name = ''
+  builderNameInput.value = ''
+  builderCodeInput.value = ''
+  builderCodeErrEl.textContent = ''
+  builderCodeErrEl.classList.add('hidden')
+  renderBuilderUI()
+  showScreen('builder')
+}
+
+async function handlePublishShootoutClick(ev: MouseEvent): Promise<void> {
+  if (builderState.isPosting || username === null) return
+  journeys.interaction('post_shootout')
+  if (editingShootoutId !== null) {
+    const changed = hashRuleset(builderState.ruleset) !== editingOriginalHash
+    if (
+      changed &&
+      builderState.verifiedRulesHash !== hashRuleset(builderState.ruleset)
+    ) {
+      renderBuilderValidationAndGate()
+      return
+    }
+    await handleSaveShootoutEdit()
+    return
+  }
+  const resolved = resolveBuilderDisplayName(builderState)
+  if (resolved.error) {
+    renderBuilderValidationAndGate()
+    return
+  }
+  const currentHash = hashRuleset(builderState.ruleset)
+  if (builderState.verifiedRulesHash !== currentHash) {
+    renderBuilderValidationAndGate()
+    return
+  }
+
+  builderState.isPosting = true
+  renderBuilderValidationAndGate()
+  try {
+    const allowed = await safeCanRunAsUser(ev)
+    if (!allowed) {
+      const msg = 'Allow post permission to publish your Shootout.'
+      builderNameErrEl.textContent = msg
+      builderNameErrEl.classList.remove('hidden')
+      safeShowToast(msg)
+      return
+    }
+    const rsp = await fetchCreateShootout({
+      name: resolved.displayName,
+      ruleset: builderState.ruleset,
+      ...(builderState.parentId ? {parentId: builderState.parentId} : {}),
+    })
+    activeShootoutPost = rsp.shootout
+    creatorShootoutStats = {
+      count: (creatorShootoutStats?.count ?? 0) + 1,
+      totalAttempts: creatorShootoutStats?.totalAttempts ?? 0,
+      totalClears: creatorShootoutStats?.totalClears ?? 0,
+      latestTitle: rsp.shootout.title,
+    }
+    builderState.verifiedRulesHash = null
+    builderState.customNameTouched = false
+    builderState.name = ''
+    builderState.parentId = null
+    builderState.parentCreator = null
+    builderNameInput.value = ''
+    builderCodeInput.value = ''
+    renderMenu()
+    renderShootoutLandingView()
+    showScreen('shootout')
+    safeShowToast({text: 'Shootout posted!', appearance: 'success'})
+    if (rsp.postUrl) {
+      if (typeof (globalThis as {devvit?: unknown}).devvit === 'undefined') {
+        window.location.assign(rsp.postUrl)
+        return
+      }
+      try {
+        navigateTo(rsp.postUrl)
+      } catch {
+        // Keep user on local landing view if host navigation is unavailable.
+      }
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unable to post Shootout.'
+    builderNameErrEl.textContent = msg
+    builderNameErrEl.classList.remove('hidden')
+    safeShowToast(msg)
+  } finally {
+    builderState.isPosting = false
+    renderBuilderValidationAndGate()
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Play & Game Over
 // ---------------------------------------------------------------------------
-function requestRunTokenWithRetry(runSeq: number): Promise<string | null> {
-  return fetchStartRun()
+function requestRunTokenWithRetry(
+  runSeq: number,
+  mode: PlayMode,
+  twistId?: NonNullable<ChallengeSummary['twist']['id']>,
+  ruleset?: RulesetV1,
+  shootoutId?: string,
+): Promise<string | null> {
+  return fetchStartRun(mode, twistId, ruleset, shootoutId)
     .then(rsp => {
       if (runSeq === activeRunSeq) {
         activeRunToken = rsp.runToken
+        activeRunRevivesAvailable = rsp.revivesAvailable
       }
       return rsp.runToken
     })
@@ -1415,10 +3257,11 @@ function requestRunTokenWithRetry(runSeq: number): Promise<string | null> {
             resolve(null)
             return
           }
-          void fetchStartRun()
+          void fetchStartRun(mode, twistId, ruleset, shootoutId)
             .then(rsp => {
               if (runSeq === activeRunSeq) {
                 activeRunToken = rsp.runToken
+                activeRunRevivesAvailable = rsp.revivesAvailable
               }
               resolve(rsp.runToken)
             })
@@ -1428,9 +3271,81 @@ function requestRunTokenWithRetry(runSeq: number): Promise<string | null> {
     })
 }
 
-function startPitchShootout(): void {
-  if (username !== null && pickedTeam === null) {
+function clearRevivePrompt(): void {
+  if (reviveCountdownTimerId !== null) {
+    window.clearInterval(reviveCountdownTimerId)
+    reviveCountdownTimerId = null
+  }
+  isResolvingRevive = false
+  reviveAcceptBtn.disabled = false
+  reviveDeclineBtn.disabled = false
+  reviveOverlayEl.classList.add('hidden')
+}
+
+function showRevivePrompt(): void {
+  clearRevivePrompt()
+  const totalMs = STREAK_TUNING.revivePromptSeconds * 1000
+  reviveDeadlineMs = Date.now() + totalMs
+  reviveAcceptBtn.textContent = `Revive (${activeRunRevivesAvailable} left)`
+  reviveCountdownBadgeEl.textContent = `${STREAK_TUNING.revivePromptSeconds}s`
+  reviveTimerFillEl.style.width = '100%'
+  reviveOverlayEl.classList.remove('hidden')
+
+  reviveCountdownTimerId = window.setInterval(() => {
+    const leftMs = Math.max(0, reviveDeadlineMs - Date.now())
+    const leftSec = Math.ceil(leftMs / 1000)
+    reviveCountdownBadgeEl.textContent = `${leftSec}s`
+    reviveTimerFillEl.style.width = `${Math.round((leftMs / totalMs) * 100)}%`
+    if (leftMs <= 0) {
+      handleDeclineRevive()
+    }
+  }, 100)
+}
+
+async function handleAcceptRevive(): Promise<void> {
+  if (isResolvingRevive || usedReviveInRun) return
+  isResolvingRevive = true
+  reviveAcceptBtn.disabled = true
+  reviveDeclineBtn.disabled = true
+  try {
+    const runToken =
+      activeRunToken ??
+      (activeRunTokenPromise !== null ? await activeRunTokenPromise : null)
+    if (!runToken) {
+      throw new Error('Could not verify run token offline.')
+    }
+    const rsp = await fetchConsumeRevive(runToken)
+    usedReviveInRun = true
+    rewardFx.play({kind: 'revive', urgent: true})
+    activeRunRevivesAvailable = rsp.revivesLeft
+    if (streakSummary) {
+      streakSummary = {...streakSummary, revives: rsp.revivesLeft}
+    }
+    clearRevivePrompt()
+    engine?.resumeAfterRevive()
+  } catch (err) {
+    const msg =
+      err instanceof Error ? err.message : 'Unable to use revive right now.'
+    showToast(msg)
+    handleDeclineRevive()
+  }
+}
+
+function handleDeclineRevive(): void {
+  clearRevivePrompt()
+  engine?.finishPausedRoundEnd()
+}
+
+function startPitchShootout(modeOverride?: PlayMode): void {
+  const nextMode = modeOverride ?? selectedPlayMode
+  const isCustomShootout =
+    nextMode === 'shootout' || nextMode === 'shootout_test'
+  if (!isCustomShootout && username !== null && pickedTeam === null) {
     openTeamPicker({required: true, returnTo: 'menu'})
+    return
+  }
+  if (nextMode === 'shootout' && !activeShootoutPost) {
+    showToast('No Shootout challenge loaded on this post.')
     return
   }
 
@@ -1445,24 +3360,60 @@ function startPitchShootout(): void {
   lastShootoutStartMs = nowMs
 
   clearPendingGoalHud()
+  clearRevivePrompt()
   closeShareConfirmModal()
   audio.stopOpeningScreen()
   audio.enableConstantCrowd()
   audio.unlock()
   liveGoalsRun = 0
+  liveChallengePointsRun = 0
+  lastSavedShootoutPoints = null
+  usedReviveInRun = false
   hasSharedRun = false
   pendingScoreRetry = null
   isSubmittingScore = false
   goRetryScoreBtn.classList.add('hidden')
   goRetryScoreBtn.disabled = false
+  goBackBuilderBtn.classList.add('hidden')
+  goShareBtn.classList.toggle('hidden', nextMode === 'shootout_test')
+  goPlayAgainBtn.textContent =
+    nextMode === 'shootout_test' ? 'Test Again' : 'Play Again'
   goLeagueLineEl.textContent = ''
   goLeagueLineEl.classList.add('hidden')
+  goStreakRowEl.classList.add('hidden')
+  goChallengePillEl.classList.add('hidden')
+  goStreakCelebrationEl.classList.add('hidden')
+  goSubscribeBtn.classList.add('hidden')
   activeRunSeq += 1
   const runSeq = activeRunSeq
+  activeRunMode = nextMode
+  const twistId =
+    nextMode === 'challenge' ? challengeSummary?.twist.id : undefined
+  // Back to menu and play again is a new journey; nothing is sent until the first kick.
+  journeys.beginRun({mode: nextMode, twist: twistId ?? null})
+  const customRuleset =
+    nextMode === 'shootout_test'
+      ? builderState.ruleset
+      : nextMode === 'shootout'
+        ? activeShootoutPost?.ruleset
+        : nextMode === 'challenge'
+          ? challengeSummary?.ruleset
+          : undefined
+  activeRunRevivesAvailable =
+    nextMode === 'classic' || nextMode === 'league'
+      ? (streakSummary?.revives ?? 0)
+      : 0
   activeRunToken = null
   activeRunTokenPromise =
-    username !== null ? requestRunTokenWithRetry(runSeq) : null
-  activeRunMode = selectedPlayMode
+    username !== null
+      ? requestRunTokenWithRetry(
+          runSeq,
+          nextMode,
+          twistId,
+          isCustomShootout ? customRuleset : undefined,
+          nextMode === 'shootout' ? activeShootoutPost?.id : undefined,
+        )
+      : null
   showScreen('play')
   gameoverOverlay.classList.add('hidden')
   newBestPill.classList.add('hidden')
@@ -1470,15 +3421,19 @@ function startPitchShootout(): void {
   goStatusMsgEl.textContent = ''
 
   syncActiveMatchPair()
-  const yourCrestKey = `${activeYourTeam.id}|${activeYourTeam.name}|${activeYourTeam.color}|${activeYourTeam.accent}|${activeYourTeam.crestStyle}|${activeYourTeam.iconUrl ?? ''}`
+  clearHudRankUp()
+  runBaseTeamGoals = activeYourTeam.goals
+  runForeignTeamTotal = null
+  runConfirmedOwnGoals = 0
+  lastClassicCornerTargetId =
+    activeRunMode === 'classic'
+      ? (resolveClassicCornerTarget(activeYourTeam, activeYourTeam.goals, teams)
+          ?.id ?? null)
+      : null
+  const yourCrestKey = `${activeYourTeam.id}|${activeYourTeam.name}|${activeYourTeam.color}|${activeYourTeam.accent}|${activeYourTeam.crestStyle}|${activeYourTeam.iconUrl ?? ''}|${activeYourTeam.stars ?? 0}|${activeYourTeam.lifetimeGoals ?? 0}`
   if (lastHudLeftCrestKey !== yourCrestKey) {
     lastHudLeftCrestKey = yourCrestKey
     hudLeftCrest.replaceChildren(createTeamBadgeElement(activeYourTeam, 32))
-  }
-  const rivalCrestKey = `${activeRivalTeam.id}|${activeRivalTeam.name}|${activeRivalTeam.color}|${activeRivalTeam.accent}|${activeRivalTeam.crestStyle}|${activeRivalTeam.iconUrl ?? ''}`
-  if (lastHudRightCrestKey !== rivalCrestKey) {
-    lastHudRightCrestKey = rivalCrestKey
-    hudRightCrest.replaceChildren(createTeamBadgeElement(activeRivalTeam, 32))
   }
   updateBottomHud(false)
 
@@ -1487,12 +3442,173 @@ function startPitchShootout(): void {
     yourTeam: activeYourTeam,
     rivalTeam: activeRivalTeam,
     previousBest: personalBest,
+    ...(twistId ? {twistId} : {}),
+    ...(customRuleset ? {ruleset: customRuleset} : {}),
+    ...(challengeSummary?.dayKey ? {dayKey: challengeSummary.dayKey} : {}),
+    keeperName: keeperNameForRun(),
   })
 }
 
+let userAvatarUrl: string | null = null
+
+/** Round Reddit avatar, or the first letter of the username when there is none. */
+function createAvatarElement(
+  url: string | null,
+  name: string | null,
+): HTMLElement {
+  const letter = document.createElement('span')
+  letter.className = 'hud-avatar is-letter'
+  letter.textContent = (name ?? '?').slice(0, 1).toUpperCase()
+  if (!url) return letter
+  const img = document.createElement('img')
+  img.className = 'hud-avatar'
+  img.src = url
+  img.alt = name ? `u/${name}` : 'Player avatar'
+  img.width = 32
+  img.height = 32
+  img.decoding = 'async'
+  img.referrerPolicy = 'no-referrer'
+  img.addEventListener('error', () => img.replaceWith(letter), {once: true})
+  return img
+}
+
+/**
+ * Saves each goal for the team the moment it is scored, so goals count even if the
+ * player leaves mid-run. Background request: it never blocks the game, and the
+ * server ignores repeats of the same run and shot.
+ */
+function creditGoalNow(shotIndex: number): void {
+  if (
+    username === null ||
+    (activeRunMode !== 'classic' &&
+      activeRunMode !== 'league' &&
+      activeRunMode !== 'challenge')
+  ) {
+    return
+  }
+  const token = activeRunToken
+  const pending = activeRunTokenPromise
+  const send = (t: string | null): void => {
+    if (!t) return
+    // One quiet retry; the run-end submit adds anything still missing.
+    const confirm = (rsp: {counted: boolean}): void => {
+      if (rsp.counted) runConfirmedOwnGoals += 1
+    }
+    void fetchGoal(t, shotIndex)
+      .then(confirm)
+      .catch(() =>
+        window.setTimeout(
+          () =>
+            void fetchGoal(t, shotIndex)
+              .then(confirm)
+              .catch(() => {}),
+          1500,
+        ),
+      )
+  }
+  if (token) {
+    send(token)
+  } else if (pending !== null) {
+    void pending.then(send).catch(() => {})
+  }
+}
+
+/** Target to clear in modes that have one (daily twist, custom shootout, builder test). */
+function currentRunTarget(): number | null {
+  if (activeRunMode === 'challenge')
+    return challengeSummary?.twist.target ?? null
+  if (activeRunMode === 'shootout') {
+    return activeShootoutPost?.ruleset.rules.target ?? null
+  }
+  if (activeRunMode === 'shootout_test')
+    return builderState.ruleset.rules.target
+  return null
+}
+
+/** Score of the run so far: points where a target applies, otherwise goals. */
+function currentRunScore(): number {
+  return currentRunTarget() !== null ? liveChallengePointsRun : liveGoalsRun
+}
+
+/**
+ * Journey.End for a finished run. With a target, falling short is a run lost early
+ * (complete false, win false). Without one, the run simply finished (win = any goals).
+ */
+function reportRunEnd(goals: number): void {
+  const target = currentRunTarget()
+  const score = target !== null ? liveChallengePointsRun : goals
+  const cleared = target !== null ? score >= target : goals > 0
+  journeys.end({
+    score,
+    win: cleared,
+    complete: target !== null ? cleared : true,
+  })
+}
+
+/** Player of the day names the keeper, unless that player is the one playing. */
+function keeperNameForRun(): string | null {
+  const name = leagueSnapshot?.honours?.playerOfTheDay?.trim()
+  if (!name) return null
+  if (username !== null && name.toLowerCase() === username.toLowerCase()) {
+    return null
+  }
+  return name
+}
+
 function updateBottomHud(isGameOver: boolean): void {
-  const yourTotal = activeYourTeam.goals + (isGameOver ? 0 : liveGoalsRun)
-  const rivalTotal = activeRivalTeam.goals
+  const isCustomShootout =
+    activeRunMode === 'shootout' || activeRunMode === 'shootout_test'
+  // During a run the team's goals are pinned to what they were at kick-off, plus this
+  // run's goals, plus goals teammates scored since (live from the realtime channel).
+  const runIsLive = !isGameOver && !isCustomShootout
+  const teammateGoals =
+    runIsLive && runForeignTeamTotal !== null
+      ? Math.max(
+          0,
+          runForeignTeamTotal - runBaseTeamGoals - runConfirmedOwnGoals,
+        )
+      : 0
+  const yourTotal = runIsLive
+    ? runBaseTeamGoals + liveGoalsRun + teammateGoals
+    : activeYourTeam.goals
+
+  // Builder and custom Shootouts have no team corners: the player's avatar and
+  // run score, top left.
+  hudLeftCrest.classList.remove('hidden')
+  if (isCustomShootout) {
+    const avatarKey = `avatar|${userAvatarUrl ?? ''}|${username ?? ''}`
+    if (lastHudLeftCrestKey !== avatarKey) {
+      lastHudLeftCrestKey = avatarKey
+      hudLeftCrest.replaceChildren(createAvatarElement(userAvatarUrl, username))
+    }
+    const runScore = liveChallengePointsRun
+    const runText = isGameOver
+      ? formatFullGoals(runScore)
+      : formatShortGoals(runScore)
+    if (lastHudLeftText !== runText) {
+      lastHudLeftText = runText
+      hudLeftTotal.textContent = runText
+    }
+    hudRightSideEl.classList.add('hidden')
+    return
+  }
+
+  // Guests have no subreddit team: a "G" badge and their run goals, no rival corner.
+  if (username === null) {
+    if (lastHudLeftCrestKey !== 'guest-g') {
+      lastHudLeftCrestKey = 'guest-g'
+      hudLeftCrest.replaceChildren(createGuestBadge(32))
+    }
+    const guestText = isGameOver
+      ? formatFullGoals(liveGoalsRun)
+      : formatShortGoals(liveGoalsRun)
+    if (lastHudLeftText !== guestText) {
+      lastHudLeftText = guestText
+      hudLeftTotal.textContent = guestText
+    }
+    hudRightSideEl.classList.add('hidden')
+    return
+  }
 
   const leftText = isGameOver
     ? formatFullGoals(yourTotal)
@@ -1502,38 +3618,94 @@ function updateBottomHud(isGameOver: boolean): void {
     hudLeftTotal.textContent = leftText
   }
 
+  let rightTeam: TeamStanding | null = activeRivalTeam
+  if (activeRunMode === 'classic') {
+    const prevId = lastClassicCornerTargetId
+    const nextTarget = resolveClassicCornerTarget(
+      activeYourTeam,
+      yourTotal,
+      teams,
+      prevId,
+    )
+    const nextId = nextTarget?.id ?? null
+    if (prevId !== null && nextId !== prevId && liveGoalsRun > 0) {
+      const prevTeam = teams.find(t => t.id === prevId)
+      if (!prevTeam || yourTotal > prevTeam.goals) {
+        triggerHudRankUp()
+      }
+    }
+    lastClassicCornerTargetId = nextId
+    rightTeam = nextTarget
+  }
+
+  if (!rightTeam) {
+    hudRightSideEl.classList.add('hidden')
+    return
+  }
+
+  hudRightSideEl.classList.remove('hidden')
+  const rightCrestKey = `${rightTeam.id}|${rightTeam.name}|${rightTeam.color}|${rightTeam.accent}|${rightTeam.crestStyle}|${rightTeam.iconUrl ?? ''}|${rightTeam.stars ?? 0}|${rightTeam.lifetimeGoals ?? 0}`
+  if (lastHudRightCrestKey !== rightCrestKey) {
+    lastHudRightCrestKey = rightCrestKey
+    hudRightCrest.replaceChildren(createTeamBadgeElement(rightTeam, 32))
+  }
+
   const rightText = isGameOver
-    ? formatFullGoals(rivalTotal)
-    : formatShortGoals(rivalTotal)
+    ? formatFullGoals(rightTeam.goals)
+    : formatShortGoals(rightTeam.goals)
   if (lastHudRightText !== rightText) {
     lastHudRightText = rightText
     hudRightTotal.textContent = rightText
   }
 }
 
-function updateGameOverTeamPill(): void {
-  if (username === null) {
-    const key = 'guest'
-    if (lastGoTeamPillKey === key) return
-    lastGoTeamPillKey = key
-    goTeamBadge.replaceChildren(createTeamBadgeElement(guestFallbackTeam, 22))
-    goTeamName.textContent = 'Log in to play for your team'
-    goChangeTeamBtn.classList.add('hidden')
+function updateGameOverLeagueLine(streak: number, optimisticAdd: number): void {
+  if (activeRunMode === 'shootout_test') {
+    const pts = liveChallengePointsRun
+    const target = builderState.ruleset.rules.target
+    const cleared = pts >= target
+    goChallengePillEl.textContent = `Test: ${pts}/${target}${cleared ? ' ✓' : ''}`
+    goChallengePillEl.classList.remove('hidden')
+    goLeagueLineEl.textContent = cleared
+      ? 'Target cleared! Return to Builder to post.'
+      : `Score ${target} or more in Test to unlock Post.`
+    goLeagueLineEl.classList.remove('hidden')
     return
   }
-
-  const displayTeam = pickedTeam ?? activeYourTeam
-  const displayTeamId =
-    'slug' in displayTeam ? displayTeam.slug : displayTeam.id
-  const key = `team|${displayTeamId}|${displayTeam.name}|${displayTeam.color}|${displayTeam.accent}|${displayTeam.crestStyle}|${displayTeam.iconUrl ?? ''}`
-  if (lastGoTeamPillKey === key) return
-  lastGoTeamPillKey = key
-  goTeamBadge.replaceChildren(createTeamBadgeElement(displayTeam, 22))
-  goTeamName.textContent = displayTeam.name
-  goChangeTeamBtn.classList.remove('hidden')
-}
-
-function updateGameOverLeagueLine(streak: number, optimisticAdd: number): void {
+  if (activeRunMode === 'shootout' && activeShootoutPost) {
+    const pts = lastSavedShootoutPoints ?? liveChallengePointsRun
+    const target = activeShootoutPost.ruleset.rules.target
+    const cleared = pts >= target
+    goChallengePillEl.textContent = `${activeShootoutPost.title}: ${pts}/${target}${cleared ? ' ✓' : ''}`
+    goChallengePillEl.classList.remove('hidden')
+    goLeagueLineEl.textContent =
+      streak !== pts
+        ? `${pts} ${pts === 1 ? 'pt' : 'pts'} (${streak} ${streak === 1 ? 'goal' : 'goals'}) · ${activeShootoutPost.clearRatePct}% cleared`
+        : `${activeShootoutPost.clearRatePct}% cleared · Shootouts don't count for League`
+    goLeagueLineEl.classList.remove('hidden')
+    return
+  }
+  if (activeRunMode === 'challenge') {
+    const twist = challengeSummary?.twist
+    const target = twist?.target ?? 0
+    if (twist?.id === 'golden_ball') {
+      const pts = liveChallengePointsRun
+      const cleared = pts >= target || Boolean(challengeSummary?.cleared)
+      goChallengePillEl.textContent = `${twist.name}: ${pts}/${target}${cleared ? ' ✓' : ''}`
+      goChallengePillEl.classList.remove('hidden')
+      goLeagueLineEl.textContent = `Challenge ${pts} ${pts === 1 ? 'pt' : 'pts'} · ${streak} ${streak === 1 ? 'goal' : 'goals'} for ${activeYourTeam.name}${cleared ? ' ✓' : ''}`
+      goLeagueLineEl.classList.remove('hidden')
+      return
+    }
+    const cleared = streak >= target || Boolean(challengeSummary?.cleared)
+    goChallengePillEl.textContent = `${twist?.name ?? 'Daily Twist'}: ${streak}/${target}${cleared ? ' ✓' : ''}`
+    goChallengePillEl.classList.remove('hidden')
+    goLeagueLineEl.textContent = ''
+    goLeagueLineEl.classList.add('hidden')
+    return
+  }
+  goChallengePillEl.textContent = ''
+  goChallengePillEl.classList.add('hidden')
   if (activeRunMode !== 'league') {
     goLeagueLineEl.textContent = ''
     goLeagueLineEl.classList.add('hidden')
@@ -1556,7 +3728,50 @@ function updateGameOverLeagueLine(streak: number, optimisticAdd: number): void {
   goLeagueLineEl.classList.remove('hidden')
 }
 
+function updateGameOverStreakRow(celebrationDay: number | null): void {
+  const showChallengePill =
+    (activeRunMode === 'challenge' ||
+      activeRunMode === 'shootout' ||
+      activeRunMode === 'shootout_test') &&
+    goChallengePillEl.textContent.trim().length > 0
+  if ((username === null || !streakSummary) && !showChallengePill) {
+    goStreakRowEl.classList.add('hidden')
+    return
+  }
+  renderStreakBadgeEl(goStreakPillEl, streakSummary)
+  if (celebrationDay) {
+    goStreakCelebrationEl.textContent = `🎉 ${celebrationDay}-Day Streak!`
+    goStreakCelebrationEl.classList.remove('hidden')
+    audio.playParadeFanfare()
+    engine?.triggerStreakCelebration(celebrationDay)
+  } else if (streakSummary?.freezeJustUsed) {
+    goStreakCelebrationEl.textContent = '❄️ Freeze saved your streak!'
+    goStreakCelebrationEl.classList.remove('hidden')
+  } else {
+    goStreakCelebrationEl.classList.add('hidden')
+  }
+  goStreakRowEl.classList.remove('hidden')
+}
+
+// Builder test runs never count toward team totals, so Game Over shows this
+// session's own test goals and best test run instead of the unchanged account totals.
+let builderTestTotal = 0
+let builderTestBest = 0
+
+function setGameOverTotals(accountTotal: number): void {
+  if (activeRunMode === 'shootout_test') {
+    goTotalGoalsEl.textContent = formatFullGoals(builderTestTotal)
+    goBestGameEl.textContent = `${builderTestBest}`
+    return
+  }
+  goTotalGoalsEl.textContent = formatFullGoals(accountTotal)
+  goBestGameEl.textContent = `${personalBest}`
+}
+
 function applyScoreSubmitSuccess(rsp: SubmitScoreRsp): void {
+  // Streak and revive progress changed with this run; goals earned Fan Points.
+  void tomorrow.load()
+  void market.refreshMine()
   activeRunToken = null
   activeRunTokenPromise = null
   pendingScoreRetry = null
@@ -1572,15 +3787,56 @@ function applyScoreSubmitSuccess(rsp: SubmitScoreRsp): void {
   totalGoalsPlayers = rsp.totalGoalsPlayers
   dailyPlayers = rsp.dailyPlayers
   syncLeagueSnapshot(rsp.league)
+  const prevStreakCount = streakSummary?.count ?? 0
+  if (rsp.streakSummary) streakSummary = rsp.streakSummary
+  const newStreakCount = streakSummary?.count ?? 0
+  if (
+    newStreakCount > prevStreakCount &&
+    STREAK_FX_DAYS.includes(newStreakCount)
+  ) {
+    rewardFx.play({kind: 'streak', value: newStreakCount})
+  }
+  checkTeamRewards()
+  if (rsp.challenge) challengeSummary = rsp.challenge
+  if (typeof rsp.challengePoints === 'number') {
+    liveChallengePointsRun = rsp.challengePoints
+    if (activeRunMode === 'shootout') {
+      lastSavedShootoutPoints = rsp.challengePoints
+    }
+  }
+  if (activeRunMode === 'shootout_test' && rsp.shootoutVerifiedForBuilder) {
+    builderState.verifiedRulesHash = hashRuleset(builderState.ruleset)
+    renderBuilderValidationAndGate()
+  }
+  if (rsp.shootoutPost) {
+    activeShootoutPost = rsp.shootoutPost
+    renderShootoutLandingView()
+  }
+  recordSyncedSnapshot(rsp.updatedAtMs, rsp.eventId)
 
   syncActiveMatchPair()
   renderSidePanels()
 
-  goTotalGoalsEl.textContent = formatFullGoals(userTotalGoals)
-  goBestGameEl.textContent = `${personalBest}`
+  setGameOverTotals(userTotalGoals)
   updateGameOverLeagueLine(rsp.streak, 0)
+  updateGameOverStreakRow(rsp.streakCelebrationDay ?? null)
   updateBottomHud(true)
-  goStatusMsgEl.textContent = rsp.isNewBest ? 'New personal best saved!' : ''
+  goStatusMsgEl.textContent =
+    activeRunMode === 'shootout_test'
+      ? rsp.shootoutVerifiedForBuilder
+        ? 'Challenge cleared! Post is unlocked ✓'
+        : `Need ${builderState.ruleset.rules.target} to unlock Post`
+      : activeRunMode === 'shootout'
+        ? rsp.challengeClearedNow
+          ? 'Shootout cleared! ✓'
+          : 'Attempt saved to Shootout board'
+        : rsp.challengeClearedNow
+          ? 'Daily Twist cleared! ✓'
+          : rsp.unlockedRevive
+            ? '7-Day Streak! +1 Revive earned!'
+            : rsp.isNewBest
+              ? 'New personal best saved!'
+              : ''
 }
 
 function applyLeaderboardSync(rsp: LeaderboardRsp): void {
@@ -1595,54 +3851,87 @@ function applyLeaderboardSync(rsp: LeaderboardRsp): void {
   userDailyBest = rsp.user.dailyBest
   userDailyRank = rsp.user.dailyRank
   syncLeagueSnapshot(rsp.league)
+  if (rsp.streak) streakSummary = rsp.streak
+  if (rsp.challenge) challengeSummary = rsp.challenge
+  recordSyncedSnapshot(rsp.updatedAtMs)
 
   syncActiveMatchPair()
   renderSidePanels()
 
-  goTotalGoalsEl.textContent = formatFullGoals(userTotalGoals)
-  goBestGameEl.textContent = `${personalBest}`
+  setGameOverTotals(userTotalGoals)
   updateGameOverLeagueLine(liveGoalsRun, 0)
+  updateGameOverStreakRow(null)
   updateBottomHud(true)
 }
 
 async function handleRoundEnd(streak: number): Promise<void> {
+  runsThisSession += 1
   clearPendingGoalHud()
   liveGoalsRun = streak
   hasSharedRun = false
   pendingScoreRetry = null
   goRetryScoreBtn.classList.add('hidden')
+  const isCustomShootout =
+    activeRunMode === 'shootout' || activeRunMode === 'shootout_test'
+  const shouldSubmitRun = streak > 0 || isCustomShootout
 
-  if (streak > personalBest) {
+  if (!isCustomShootout && streak > personalBest) {
     personalBest = streak
   }
-  const optimisticTotal = userTotalGoals + streak
+  const optimisticTotal = isCustomShootout
+    ? userTotalGoals
+    : userTotalGoals + streak
 
-  updateGameOverTeamPill()
-  goTotalGoalsEl.textContent = formatFullGoals(optimisticTotal)
-  goBestGameEl.textContent = `${personalBest}`
-  goShareBtn.disabled = streak <= 0 || username === null
+  if (activeRunMode === 'shootout_test') {
+    builderTestTotal += streak
+    builderTestBest = Math.max(builderTestBest, streak)
+  }
+  setGameOverTotals(optimisticTotal)
+  goBackBuilderBtn.classList.toggle('hidden', activeRunMode !== 'shootout_test')
+  goShareBtn.classList.toggle('hidden', activeRunMode === 'shootout_test')
+  goShareBtn.disabled =
+    activeRunMode === 'shootout_test' ||
+    username === null ||
+    (!isCustomShootout && streak <= 0)
   goStatusMsgEl.textContent =
     username === null
-      ? 'Log in to play for your team'
-      : streak > 0
-        ? 'Saving goals...'
-        : ''
+      ? activeRunMode === 'shootout_test'
+        ? 'Log in to verify and post your Shootout'
+        : activeRunMode === 'shootout'
+          ? 'Log in to post your Shootout score'
+          : 'Log in to play for your team'
+      : activeRunMode === 'shootout_test'
+        ? 'Checking test run...'
+        : activeRunMode === 'shootout'
+          ? 'Saving attempt...'
+          : streak > 0
+            ? streak === 1
+              ? 'Saving goal...'
+              : 'Saving goals...'
+            : ''
 
-  if (streak > 0) {
+  if (!isCustomShootout && streak > 0) {
     hudPlusBadge.textContent = `+${streak}`
     hudPlusBadge.classList.remove('hidden')
   } else {
     hudPlusBadge.classList.add('hidden')
   }
 
-  // Optimistically include this run in Game Over HUD until server responds.
-  activeYourTeam = {
-    ...activeYourTeam,
-    goals: activeYourTeam.goals + streak,
+  if (!isCustomShootout) {
+    // Optimistically include this run in Game Over HUD until server responds.
+    activeYourTeam = {
+      ...activeYourTeam,
+      goals: activeYourTeam.goals + streak,
+    }
   }
-  updateGameOverLeagueLine(streak, streak)
+  updateGameOverLeagueLine(streak, isCustomShootout ? 0 : streak)
+  updateGameOverStreakRow(null)
   updateBottomHud(true)
-  updateSubscribeButton()
+  if (activeRunMode === 'shootout_test') {
+    goSubscribeBtn.classList.add('hidden')
+  } else {
+    updateSubscribeButton()
+  }
   gameoverOverlay.classList.remove('hidden')
 
   if (username === null) {
@@ -1653,7 +3942,7 @@ async function handleRoundEnd(streak: number): Promise<void> {
   isSubmittingScore = true
   let submittedToken: string | null = null
   try {
-    if (streak > 0) {
+    if (shouldSubmitRun) {
       const runToken =
         activeRunToken ??
         (activeRunTokenPromise !== null ? await activeRunTokenPromise : null)
@@ -1661,7 +3950,16 @@ async function handleRoundEnd(streak: number): Promise<void> {
         throw new Error('Could not verify run session offline.')
       }
       submittedToken = runToken
-      const rsp = await fetchSubmitScore(activeYourTeam.id, streak, runToken)
+      const challengePointsArg =
+        activeRunMode === 'challenge' || isCustomShootout
+          ? liveChallengePointsRun
+          : undefined
+      const rsp = await fetchSubmitScore(
+        activeYourTeam.id,
+        streak,
+        runToken,
+        challengePointsArg,
+      )
       applyScoreSubmitSuccess(rsp)
     } else {
       const rsp = await fetchLeaderboard()
@@ -1684,11 +3982,15 @@ async function handleRoundEnd(streak: number): Promise<void> {
       }
     } else {
       const retryable = !(err instanceof ApiError) || err.isRetryable()
-      if (streak > 0 && submittedToken && retryable) {
+      if (shouldSubmitRun && submittedToken && retryable) {
         pendingScoreRetry = {
           teamId: activeYourTeam.id,
           streak,
           runToken: submittedToken,
+          mode: activeRunMode,
+          ...(activeRunMode === 'challenge' || isCustomShootout
+            ? {challengePoints: liveChallengePointsRun}
+            : {}),
         }
         goRetryScoreBtn.disabled = false
         goRetryScoreBtn.textContent = 'Retry save'
@@ -1715,6 +4017,7 @@ async function retryPendingScoreSave(): Promise<void> {
       payload.teamId,
       payload.streak,
       payload.runToken,
+      payload.challengePoints,
     )
     applyScoreSubmitSuccess(rsp)
     showToast({text: 'Score saved!', appearance: 'success'})
@@ -1768,12 +4071,12 @@ async function handleSubscribeClick(ev: MouseEvent): Promise<void> {
   goSubscribeBtn.textContent = 'Subscribing...'
 
   try {
-    const allowed = await canRunAsUser(ev)
+    const allowed = await safeCanRunAsUser(ev)
     if (!allowed) {
       updateSubscribeButton()
       const msg = 'Allow permission to subscribe from your account.'
       goStatusMsgEl.textContent = msg
-      showToast(msg)
+      safeShowToast(msg)
       return
     }
     const rsp = await fetchSubscribeSubreddit()
@@ -1781,7 +4084,7 @@ async function handleSubscribeClick(ev: MouseEvent): Promise<void> {
     const cleanName = rsp.subredditName.replace(/^r\//i, '')
     goSubscribeBtn.textContent = `Subscribed to r/${cleanName} ✓`
     goStatusMsgEl.textContent = `Subscribed to r/${cleanName}!`
-    showToast({
+    safeShowToast({
       text: `Subscribed to r/${cleanName}!`,
       appearance: 'success',
     })
@@ -1790,7 +4093,7 @@ async function handleSubscribeClick(ev: MouseEvent): Promise<void> {
     const msg =
       err instanceof Error ? err.message : 'Unable to subscribe right now'
     goStatusMsgEl.textContent = msg
-    showToast(msg)
+    safeShowToast(msg)
   } finally {
     isSubscribingSubreddit = false
   }
@@ -1801,10 +4104,26 @@ function refreshSharePreview(): void {
   shareTargetPill.textContent = note
     ? 'Top-level comment on post'
     : 'Reply to pinned thread'
+  if (activeRunMode === 'shootout' && activeShootoutPost) {
+    const score = lastSavedShootoutPoints ?? liveChallengePointsRun
+    const target = activeShootoutPost.ruleset.rules.target
+    sharePreviewText.textContent = formatShootoutShareComment(
+      score,
+      target,
+      score >= target,
+      note,
+    )
+    return
+  }
   sharePreviewText.textContent = formatShareComment(
     liveGoalsRun,
     activeYourTeam.name,
     note,
+    {
+      streakCount: streakSummary?.count ?? 0,
+      dailyCleared: Boolean(challengeSummary?.cleared),
+      isTeamMvp: Boolean(leagueSnapshot?.honours?.isUserTeamMvp),
+    },
   )
 }
 
@@ -1814,10 +4133,19 @@ function closeShareConfirmModal(): void {
   shareModalError.textContent = ''
 }
 
-function openShareConfirmModal(): void {
-  if (liveGoalsRun <= 0 || hasSharedRun || username === null) return
+function openShareConfirmModal(presetNote = ''): void {
+  const isShootoutShare =
+    activeRunMode === 'shootout' && activeShootoutPost !== null
+  if (
+    hasSharedRun ||
+    username === null ||
+    activeRunMode === 'shootout_test' ||
+    (!isShootoutShare && liveGoalsRun <= 0)
+  ) {
+    return
+  }
   shareAccountLine.textContent = `Posting publicly as u/${username}`
-  shareNoteInput.value = ''
+  shareNoteInput.value = presetNote.slice(0, 180)
   shareModalError.classList.add('hidden')
   shareModalError.textContent = ''
   shareConfirmBtn.disabled = false
@@ -1827,7 +4155,16 @@ function openShareConfirmModal(): void {
 }
 
 async function handleShareConfirmClick(ev: MouseEvent): Promise<void> {
-  if (liveGoalsRun <= 0 || hasSharedRun || isSubmittingShare) return
+  const isShootoutShare =
+    activeRunMode === 'shootout' && activeShootoutPost !== null
+  if (
+    hasSharedRun ||
+    isSubmittingShare ||
+    activeRunMode === 'shootout_test' ||
+    (!isShootoutShare && liveGoalsRun <= 0)
+  ) {
+    return
+  }
   isSubmittingShare = true
   shareConfirmBtn.disabled = true
   shareConfirmBtn.textContent = 'Posting...'
@@ -1835,7 +4172,7 @@ async function handleShareConfirmClick(ev: MouseEvent): Promise<void> {
   shareModalError.textContent = ''
 
   try {
-    const allowed = await canRunAsUser(ev)
+    const allowed = await safeCanRunAsUser(ev)
     if (!allowed) {
       const msg = 'Allow comment permission to share your score.'
       shareModalError.textContent = msg
@@ -1846,10 +4183,19 @@ async function handleShareConfirmClick(ev: MouseEvent): Promise<void> {
     }
 
     const note = sanitizeShareNote(shareNoteInput.value)
+    const shootoutPayload =
+      isShootoutShare && activeShootoutPost
+        ? (() => {
+            const score = lastSavedShootoutPoints ?? liveChallengePointsRun
+            const target = activeShootoutPost.ruleset.rules.target
+            return {score, target, cleared: score >= target}
+          })()
+        : undefined
     const rsp = await fetchShareScore(
       activeYourTeam.id,
       liveGoalsRun,
       note || undefined,
+      shootoutPayload,
     )
     hasSharedRun = true
     goShareBtn.disabled = true
@@ -1858,14 +4204,14 @@ async function handleShareConfirmClick(ev: MouseEvent): Promise<void> {
       rsp.replyTarget === 'pinned'
         ? `Replied to pinned score thread: "${rsp.text}"`
         : `Posted comment: "${rsp.text}"`
-    showToast({text: 'Score posted to comments!', appearance: 'success'})
+    safeShowToast({text: 'Score posted to comments!', appearance: 'success'})
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Failed to post comment'
     shareModalError.textContent = msg
     shareModalError.classList.remove('hidden')
     shareConfirmBtn.disabled = false
     shareConfirmBtn.textContent = 'Post Comment'
-    showToast(msg)
+    safeShowToast(msg)
   } finally {
     isSubmittingShare = false
   }

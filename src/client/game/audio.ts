@@ -1,3 +1,8 @@
+import {
+  type AudioCoordinator,
+  createAudioCoordinator,
+} from './audio-coordinator.ts'
+
 export const MUTE_STORAGE_KEY = 'pawnalty-muted'
 const OPENING_PENDING_KEY = 'pawnalty-opening-pending'
 const OPENING_SOUND_URL = 'opening-sound.mp3'
@@ -32,9 +37,52 @@ export class SoundEffects {
   private sniffBuffer: AudioBuffer | null = null
   private crowdAssetsPromise: Promise<void> | null = null
   private ambientNode: AudioBufferSourceNode | null = null
+  /** Another Pawnalty post started sound; stay silent until the player taps here. */
+  private yielded = false
+  /** What was playing when the page was hidden, so only that resumes. */
+  private resumeAfterHidden = {opening: false, ambient: false}
+  private readonly coordinator: AudioCoordinator
 
   constructor() {
     this.muted = readSavedMuteState()
+    this.coordinator = createAudioCoordinator(() => this.yieldToOtherPost())
+  }
+
+  isOpeningPlaying(): boolean {
+    return Boolean(this.openingAudio && !this.openingAudio.paused)
+  }
+
+  /** Another post took over the sound: pause here and do not resume by itself. */
+  private yieldToOtherPost(): void {
+    this.yielded = true
+    this.resumeAfterHidden = {opening: false, ambient: false}
+    if (this.openingAudio) this.openingAudio.pause()
+    this.stopAmbientCrowd()
+  }
+
+  /** Page hidden: pause where it is, and remember what was playing. */
+  pauseForHidden(): void {
+    this.resumeAfterHidden = {
+      opening: this.isOpeningPlaying(),
+      ambient: this.ambientNode !== null,
+    }
+    this.openingAudio?.pause()
+    this.stopAmbientCrowd()
+  }
+
+  /**
+   * Page visible again: resume only what was playing before it was hidden, from where
+   * it stopped. The opening sting is never restarted, and nothing resumes after
+   * another post took over the sound.
+   */
+  resumeAfterVisible(): void {
+    const resume = this.resumeAfterHidden
+    this.resumeAfterHidden = {opening: false, ambient: false}
+    if (this.muted || this.yielded) return
+    if (resume.ambient) this.startAmbientCrowd()
+    if (resume.opening && this.openingAudio) {
+      void this.openingAudio.play().catch(() => {})
+    }
   }
 
   isMuted(): boolean {
@@ -67,8 +115,10 @@ export class SoundEffects {
     return this.muted
   }
 
+  /** Called from taps and key presses, so it also takes the sound back from other posts. */
   unlock(): void {
     if (this.muted) return
+    this.yielded = false
     const ctx = this.ensureContext()
     if (!ctx) return
     if (ctx.state === 'suspended') {
@@ -93,7 +143,7 @@ export class SoundEffects {
   }
 
   startAmbientCrowd(): void {
-    if (this.muted || this.ambientNode) return
+    if (this.muted || this.ambientNode || this.yielded) return
     const ctx = this.ensureContext()
     if (!ctx) return
     if (ctx.state === 'suspended') {
@@ -137,6 +187,7 @@ export class SoundEffects {
     }
     source.start(now)
     this.ambientNode = source
+    this.coordinator.announceStart()
   }
 
   stopAmbientCrowd(): void {
@@ -176,8 +227,10 @@ export class SoundEffects {
       if (restart || this.openingAudio.ended) {
         this.openingAudio.currentTime = 0
       }
+      this.yielded = false
       await this.openingAudio.play()
       this.openingPlayed = true
+      this.coordinator.announceStart()
       return true
     } catch {
       return false
