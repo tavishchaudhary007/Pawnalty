@@ -1,21 +1,33 @@
-# Pawnalty (Devvit Web)
+# Pawnalty — a daily penalty shootout for your subreddit
 
-A sudden-death penalty shootout game built for Reddit posts with **Devvit Web** (TypeScript + HTML5 Canvas client, Node.js server endpoints, and Redis storage). Works on mobile touchscreens and desktop inside Reddit posts.
+Pawnalty is a swipe-to-shoot penalty game played inside a Reddit post. Pick a subreddit as your team, score as many penalties in a row as you can, and every goal adds to your community's total. One miss ends the run. There's a new match, a new twist and a new post every day.
+
+Who it's for: any redditor who wants a 2-minute daily game, and communities that want to beat other communities.
+
+## How to play
+1. Open today's Pawnalty post and tap Play.
+2. Log in and pick your team: any subreddit, searched by name. You can change it once every 24 hours.
+3. Swipe up from the ball to shoot. Swipe direction aims, and a curved swipe bends the ball.
+4. The keeper gets faster with every goal. Keep scoring until you miss.
+5. Your goals count for your team straight away, even if you quit mid-run.
+Logged out? You can still play a warm-up, then log in to play for your team.
 
 ## Features
+- Daily league, Winter Cup · Season 1: every day, teams are matched by yesterday's goals and play a 24-hour match decided by everyone's kicks. 7-day seasons, a champion and a Hall of Fame. Teams without an opponent play the Ghost.
+- Weekday twists: Mon Twin Keepers, Tue Wind, Wed Tiny Net, Thu Turbo, Fri Ghost, Sat Corners Only, Sun Golden Ball.
+- Streaks and rewards: daily play streak with a weekly freeze, revives earned by streak days, lifetime rings, stars for weekly titles, Golden Boot, MVP and Player of the Day.
+- Tomorrow card: tomorrow's twist, your projected match, your streak and a countdown to the next match day.
+- Predictions: back your team with free Fan Points and see how the community splits. Fan Points are earned by playing, can't be bought, and have no cash value.
+- Shootout Builder: design a keeper, goal, ball and rules, test it, and post it as a challenge. Others can play it, remix it, or load it with a PWN- share code.
+- Reddit-native: a new post each day with a pinned recap (results, rivalries, top players, daily question). Sharing your score posts a comment as you, only when you tap Share, as a reply under the sticky "Share your goals" comment.
 
-- **Original Flat-2D Cartoon Art & Flow**:
-  - **Launch Banner (`public/splash.html`, `src/client/splash.ts`)**: Mint-to-yellow gradient, blurred bokeh crowd, sweeping diagonal light streaks, twinkling 4-point sparkles, animated letter-by-letter `"Pawnalty"` logo, horizontally diving blue-grey hound keeper in a teal-and-white kit, and gold trophy.
-  - **Game Menu Modal (`public/game.html`, `src/client/game.ts`)**: Blurred crowd header behind diamond net with cropped tilted ball, peeking angry dog keeper, royal blue (`#2a3fbf`) panel, **Results | Play | Standings** tabs, diagonal-split match cards with round subreddit crests, and full standings.
-  - **Join Your Subreddit**: Dark green pitch with faint goal & stadium lights, two 150px crest tiles, sparkle burst on tap, `"Joining [Subreddit] fans…"`, and top yellow progress bar.
-  - **Play Screen (`src/client/game/engine.ts`)**: Flat `#3a9d3f` pitch with diagonal mowing stripes, perspective grid goal with side netting, forced-perspective ball with team-color charging ring and drag streak, live short-form bottom HUD, net bulge & scored ball dots, and card jitter.
-  - **6 Original Dog Keeper Breeds (`src/client/game/dogs.ts`)**: Hound (default), bulldog, dachshund, husky, pug, and corgi—each with distinct silhouettes, sway speed, dive reach, and escalating reactions (shocked `1–3`, grimace/shout/sweat `4–9`, crying `10+`, full wail `25+`, save taunt `<10`).
-  - **Save Flash & Game Over**: Deep `#2b3a9e` navy tint, white starburst, defending crest confetti, huge run numeral, keeper ending animations, `Total goals` & `Best game` columns, joined `"Play again"` + Share button posting `"⚽ 14 in a row for r/memes! Can you beat me?"`, and `+N` badge over full comma-separated totals.
-- **Web Audio Sound Effects (`src/client/game/audio.ts`)**: Referee whistle, kick thud, net swish, crowd cheer & `"ohh"`, barks, laughing taunt bark, and crying whimpers/sniffles, controlled by the speaker mute icon.
-- **Community Subreddits & Redis Backend (`src/server/db.ts`, `src/server/server.ts`)**:
-  - Post creators configure 4 rival subreddits (`r/memes`, `r/gaming`, `r/aww`, `r/AskReddit` by default) via the `[Pawnalty] New Match Post` menu form.
-  - `POST /api/score` validates integer streaks `1..499`, uses `context.username` strictly, adds to subreddit & player totals, and updates Top 10 best streaks.
+## For moderators
+- Install the app. A new daily post and recap are created automatically at 00:00 UTC.
+- Subreddit menu: "[Pawnalty] New Match Post" creates a post manually. Mod tools let you run matchmaking, end a season, backfill a recap, or promote a Shootout as tomorrow's twist.
+- Data: user data expires after 30 days, and deleted posts and comments are removed from storage.
 
+## Tech
+Devvit Web (TypeScript, HTML5 Canvas, DOM UI), Redis, Realtime, Scheduler. All art is original and drawn in code.
 ---
 
 ## Windows Setup & Running Playtest
