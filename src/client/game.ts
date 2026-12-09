@@ -366,6 +366,8 @@ const market = new MarketUI(
       !byId('gameover-overlay').classList.contains('hidden'),
     onWin: fp =>
       rewardFx.play({kind: 'win', value: fp, label: 'Prediction won'}),
+    // Repaint the header FP chip the moment the balance changes.
+    onBalance: () => renderFpChip(),
   },
 )
 /** Reward moments: menu and Game Over only, never while a kick can happen. */

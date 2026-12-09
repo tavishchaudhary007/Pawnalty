@@ -47,6 +47,8 @@ export type MarketOptions = {
   canShare: () => boolean
   /** Called once with the FP won by predictions that settled since last time. */
   onWin?: (fp: number) => void
+  /** Called the moment the FP balance changes, so the header chip can repaint. */
+  onBalance?: (balance: number | null) => void
 }
 
 function pct(share: number): string {
@@ -76,6 +78,8 @@ export class MarketUI {
   private readonly els: MarketEls
   private readonly opts: MarketOptions
   private mine: MarketMineRsp | null = null
+  /** Last known FP balance, kept apart from `mine` so it survives guests and refetches. */
+  private balance: number | null = null
   private view: MarketMatchRsp | null = null
   private selected: MarketOutcome | null = null
   private timerId: number | null = null
@@ -95,7 +99,14 @@ export class MarketUI {
 
   /** The player's FP balance, or null for guests. */
   getBalance(): number | null {
-    return FEATURES.market ? (this.mine?.balance ?? null) : null
+    return FEATURES.market ? this.balance : null
+  }
+
+  /** Stores a fresh balance and repaints the header chip at once. */
+  private setBalance(next: number | null): void {
+    if (next === this.balance) return
+    this.balance = next
+    this.opts.onBalance?.(next)
   }
 
   /** Loads the player's own match and balance. Never throws. */
@@ -103,6 +114,7 @@ export class MarketUI {
     if (!FEATURES.market) return
     try {
       this.mine = await this.opts.fetchMine()
+      this.setBalance(this.mine.balance)
       if (this.mine.unseenWin && this.mine.unseenWin > 0) {
         this.opts.onWin?.(this.mine.unseenWin)
       }
@@ -192,8 +204,8 @@ export class MarketUI {
       row.append(btns)
       const fp = el('span', 'market-pick-fp')
       row.append(fp)
-      if (this.mine?.balance != null) {
-        showNumber(fp, 'fp|balance', this.mine.balance, n => `${n} FP`)
+      if (this.balance != null) {
+        showNumber(fp, 'fp|balance', this.balance, n => `${n} FP`)
       }
     }
 
@@ -231,6 +243,7 @@ export class MarketUI {
       return
     }
     this.selected = preselect ?? this.view.mine?.outcome ?? null
+    this.setBalance(this.view.balance)
     this.renderSheet()
     this.els.modal.classList.remove('hidden')
     this.startTimer()
@@ -356,6 +369,8 @@ export class MarketUI {
     try {
       this.view = await this.opts.stake(v.matchId, outcome, amount)
       this.selected = this.view.mine?.outcome ?? outcome
+      // The sheet already knows the new balance: show it on the chip right away.
+      this.setBalance(this.view.balance)
     } catch (err) {
       this.els.error.textContent =
         err instanceof Error ? err.message : 'Could not save this prediction.'
