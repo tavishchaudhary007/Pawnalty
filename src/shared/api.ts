@@ -627,6 +627,8 @@ export type ShareScoreReq = {
     target: number
     cleared: boolean
   }
+  /** Shootout that produced this result; its share goes to that post's thread. */
+  shootoutId?: string
 }
 export type ShareScoreRsp = {
   commentId: string

@@ -331,7 +331,6 @@ const tomorrow = new TomorrowCard(
   {
     fetchData: fetchTomorrow,
     markSeen: markTomorrowSeen,
-    isGuest: () => username === null,
   },
 )
 /** Fan Points market: one-tap W/D/L row, underdog banner and the pick sheet. */
@@ -4196,6 +4195,8 @@ async function handleShareConfirmClick(ev: MouseEvent): Promise<void> {
       liveGoalsRun,
       note || undefined,
       shootoutPayload,
+      // A shootout played from Browse replies in its own thread, not this post.
+      isShootoutShare ? activeShootoutPost?.id : undefined,
     )
     hasSharedRun = true
     goShareBtn.disabled = true

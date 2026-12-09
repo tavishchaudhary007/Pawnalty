@@ -287,12 +287,14 @@ export function fetchShareScore(
   streak: number,
   comment?: string,
   shootoutResult?: ShareScoreReq['shootoutResult'],
+  shootoutId?: string,
 ): Promise<ShareScoreRsp> {
   const req: ShareScoreReq = {
     team,
     streak,
     ...(comment ? {comment} : {}),
     ...(shootoutResult ? {shootoutResult} : {}),
+    ...(shootoutId ? {shootoutId} : {}),
   }
   return requestJson<ShareScoreRsp>(`/${Endpoint.Share}`, {
     method: 'POST',

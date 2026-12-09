@@ -361,9 +361,7 @@ async function handleRequest(req, res) {
       {
         postId,
         ...(postData ? {postData} : {}),
-        ...(guest
-          ? {}
-          : {userId: 't2_local_kicker', username: 'local_kicker'}),
+        ...(guest ? {} : {userId: 't2_local_kicker', username: 'local_kicker'}),
         subredditName: 'pawnalty_dev',
       },
       () => onReq(req, res),

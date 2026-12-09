@@ -1711,6 +1711,21 @@ async function routeMatchesToday(url: URL): Promise<MatchesTodayRsp> {
   return attachMarketSummaries(rsp).catch(() => rsp)
 }
 
+/**
+ * Picks the post whose thread gets a Shootout share comment. A Shootout played
+ * from Browse lives on its own post, so the reply must not go to the open post.
+ */
+async function resolveShootoutThread(
+  shootoutId: unknown,
+  fallback: T3,
+): Promise<T3> {
+  if (typeof shootoutId !== 'string' || !shootoutId) return fallback
+  const so = await dbGetShootoutById(shootoutId, context.username).catch(
+    () => null,
+  )
+  return (so?.postId as T3 | undefined) ?? fallback
+}
+
 async function submitUserCommentWithPinnedFallback(
   t3: T3,
   text: string,
@@ -1794,7 +1809,10 @@ async function routeShare(reqMsg: IncomingMessage): Promise<ShareScoreRsp> {
       Boolean(body.shootoutResult.cleared),
       note,
     )
-    return submitUserCommentWithPinnedFallback(t3, text, Boolean(note))
+    // Post the comment in the shootout's own thread, not in the post that is open
+    // when the shootout is played from Browse.
+    const threadT3 = await resolveShootoutThread(body.shootoutId, t3)
+    return submitUserCommentWithPinnedFallback(threadT3, text, Boolean(note))
   }
 
   if (!isValidStreak(body.streak)) {
